@@ -1,0 +1,181 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { SessionHistory } from '../../../src/ui/SessionHistory';
+import { useStore } from '../../../src/state/store';
+import type { OpencodeSession } from '../../../src/shared/types';
+
+vi.mock('../../../src/lib/office', () => ({
+  apiGet: vi.fn(),
+  apiPost: vi.fn(),
+  abortSession: vi.fn(),
+  getState: vi.fn(),
+  listMessages: vi.fn(),
+  listSessions: vi.fn(),
+  onEvent: vi.fn(),
+  onState: vi.fn(),
+  prompt: vi.fn(),
+  replyPermission: vi.fn(),
+  request: vi.fn(),
+  restartServer: vi.fn(),
+  pickWorkspace: vi.fn(),
+  setWorkspace: vi.fn(),
+  readConfig: vi.fn(),
+  writeConfig: vi.fn(),
+  revealPath: vi.fn(),
+}));
+
+import * as office from '../../../src/lib/office';
+
+const WS = '/ws-alpha';
+
+function session(id: string, over: Partial<OpencodeSession> = {}): OpencodeSession {
+  return {
+    id,
+    title: id,
+    version: 'test',
+    directory: WS,
+    agent: 'orchestrator',
+    time: { created: 1, updated: 1 },
+    ...over,
+  };
+}
+
+const fixtures: OpencodeSession[] = [
+  session('ses_root', { title: 'Alpha Orchestrator', created: undefined, time: { created: 100, updated: 500 } } as Partial<OpencodeSession>),
+  session('ses_child', {
+    title: 'Alpha Designer',
+    parentID: 'ses_root',
+    agent: 'designer',
+    time: { created: 200, updated: 400 },
+  }),
+  session('ses_legacy', {
+    title: 'Legacy Investigation',
+    time: { created: 10, updated: 20 },
+  }),
+  session('ses_beta', {
+    title: 'Beta Orchestrator',
+    directory: '/ws-beta',
+    time: { created: 300, updated: 300 },
+  }),
+];
+
+beforeEach(() => {
+  vi.mocked(office.listSessions).mockReset();
+  vi.mocked(office.listSessions).mockResolvedValue(fixtures as never);
+  vi.mocked(office.listMessages).mockReset();
+  vi.mocked(office.listMessages).mockResolvedValue([]);
+  vi.mocked(office.apiPost).mockReset();
+  useStore.setState({
+    office: { status: 'active', serverUrl: 'http://x', workspace: WS, port: 1 },
+    sessions: fixtures,
+    selectedSession: null,
+    messages: {},
+    historyOpen: false,
+    mode: '',
+    model: null,
+  });
+});
+
+async function openPanel() {
+  const user = userEvent.setup();
+  render(<SessionHistory />);
+  await user.click(screen.getByTestId('session-history-button'));
+  await screen.findByTestId('session-history-panel');
+  return user;
+}
+
+describe('SessionHistory', () => {
+  it('groups current and past sessions and hides other workspaces', async () => {
+    await openPanel();
+    const panel = screen.getByTestId('session-history-panel');
+
+    expect(within(panel).getByText('CURRENT')).toBeInTheDocument();
+    expect(within(panel).getByText('PAST SESSIONS')).toBeInTheDocument();
+    expect(within(panel).getByText('Alpha Orchestrator')).toBeInTheDocument();
+    expect(within(panel).getByText('Alpha Designer')).toBeInTheDocument();
+    expect(within(panel).getByText('Legacy Investigation')).toBeInTheDocument();
+    expect(within(panel).queryByText('Beta Orchestrator')).not.toBeInTheDocument();
+  });
+
+  it('refreshes sessions when opened', async () => {
+    await openPanel();
+    await waitFor(() => expect(office.listSessions).toHaveBeenCalled());
+  });
+
+  it('filters by title and agent', async () => {
+    const user = await openPanel();
+    const panel = screen.getByTestId('session-history-panel');
+
+    await user.type(screen.getByTestId('session-history-search'), 'designer');
+    await waitFor(() =>
+      expect(within(panel).getAllByTestId('session-history-item')).toHaveLength(1),
+    );
+    expect(within(panel).getByText('Alpha Designer')).toBeInTheDocument();
+
+    await user.clear(screen.getByTestId('session-history-search'));
+    await user.type(screen.getByTestId('session-history-search'), 'zzz');
+    expect(within(panel).queryByTestId('session-history-item')).not.toBeInTheDocument();
+    expect(within(panel).getByText(/no matching sessions/i)).toBeInTheDocument();
+  });
+
+  it('opens a session and closes the panel', async () => {
+    const user = await openPanel();
+    await user.click(screen.getByText('Legacy Investigation'));
+
+    expect(useStore.getState().historyOpen).toBe(false);
+    expect(useStore.getState().selectedSession).toBe('ses_legacy');
+    await waitFor(() => expect(office.listMessages).toHaveBeenCalledWith('ses_legacy'));
+  });
+
+  it('creates a new session from the panel', async () => {
+    const created = session('ses_new', { title: 'Office Session', time: { created: 999, updated: 999 } });
+    vi.mocked(office.apiPost).mockResolvedValue(created as never);
+    const user = await openPanel();
+
+    await user.click(screen.getByTestId('session-history-new'));
+
+    await waitFor(() => expect(office.apiPost).toHaveBeenCalledWith('/session', expect.any(Object)));
+    expect(useStore.getState().historyOpen).toBe(false);
+    expect(useStore.getState().selectedSession).toBe('ses_new');
+  });
+
+  it('shows the empty state when the workspace has no sessions', async () => {
+    vi.mocked(office.listSessions).mockResolvedValue([] as never);
+    useStore.setState({ sessions: [] });
+    await openPanel();
+    expect(screen.getByTestId('session-history-empty')).toBeInTheDocument();
+  });
+
+  it('closes with Escape and the close button', async () => {
+    const user = await openPanel();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useStore.getState().historyOpen).toBe(false);
+
+    await user.click(screen.getByTestId('session-history-button'));
+    await user.click(await screen.findByTestId('session-history-close'));
+    expect(useStore.getState().historyOpen).toBe(false);
+  });
+
+  it('supports arrow navigation and Enter selection', async () => {
+    await openPanel();
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    fireEvent.keyDown(window, { key: 'Enter' });
+
+    await waitFor(() => expect(useStore.getState().selectedSession).not.toBeNull());
+    expect(useStore.getState().selectedSession).toBe('ses_root');
+  });
+
+  it('marks the selected session as ACTIVE', async () => {
+    useStore.setState({ selectedSession: 'ses_root' });
+    await openPanel();
+    expect(screen.getByText('ACTIVE')).toBeInTheDocument();
+  });
+
+  it('refreshes on demand', async () => {
+    const user = await openPanel();
+    vi.mocked(office.listSessions).mockClear();
+    await user.click(screen.getByTestId('session-history-refresh'));
+    await waitFor(() => expect(office.listSessions).toHaveBeenCalled());
+  });
+});

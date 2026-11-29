@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-electron/
+release/
+out/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Test / coverage
+test-results/
+playwright-report/
+blob-report/
+.playwright/
+coverage/
+
+# Local dev artifacts / generated previews
+.preview/
+*.tmp.mjs
+
+# Large source art (regeneration inputs; not shipped). See README "Assets".
+assets-src/
+
+# OS / editor
+.DS_Store
+._*
+Thumbs.db
+.vscode/
+.idea/

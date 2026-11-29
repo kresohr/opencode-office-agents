@@ -1,0 +1,34 @@
+.usage-battery {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  color: var(--paper);
+  image-rendering: pixelated;
+}
+
+.usage-battery:hover {
+  filter: brightness(1.2);
+}
+
+.usage-battery:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.usage-battery svg {
+  display: block;
+  image-rendering: pixelated;
+}
+
+.usage-battery-pct {
+  font-family: var(--font-pixel);
+  font-size: 7px;
+  color: var(--paper);
+  opacity: 0.82;
+  min-width: 24px;
+  text-align: left;
+}

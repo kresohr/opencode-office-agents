@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:unit
+      - run: npm run build:web
+
+  # NOTE: the Playwright e2e suite launches a real Electron window and needs a
+  # display; it is intentionally not run here. To gate on it, add a macOS runner
+  # (GUI available) or use xvfb-run on Linux and invoke a single relevant spec.

@@ -1,0 +1,15 @@
+/*
+ * Office animation support styles.
+ * Canvas drawing owns the actual sprite/glow motion; this file only hides the
+ * DOM test hooks without letting them affect layout or pointer input.
+ */
+.agent-state-hooks {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  pointer-events: none;
+}

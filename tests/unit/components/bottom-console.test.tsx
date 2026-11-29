@@ -1,0 +1,192 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { BottomConsole } from '../../../src/ui/BottomConsole';
+import { useStore } from '../../../src/state/store';
+import type { OpencodeSession, ProvidersResponse } from '../../../src/shared/types';
+
+vi.mock('../../../src/lib/office', () => ({
+  apiGet: vi.fn(),
+  apiPost: vi.fn(),
+  abortSession: vi.fn(),
+  getState: vi.fn(),
+  listMessages: vi.fn(),
+  listSessions: vi.fn(),
+  onEvent: vi.fn(),
+  onState: vi.fn(),
+  prompt: vi.fn(),
+  replyPermission: vi.fn(),
+  request: vi.fn(),
+  restartServer: vi.fn(),
+  pickWorkspace: vi.fn(),
+  setWorkspace: vi.fn(),
+  readConfig: vi.fn(),
+  writeConfig: vi.fn(),
+  revealPath: vi.fn(),
+}));
+
+import * as office from '../../../src/lib/office';
+
+const providers: ProvidersResponse = {
+  providers: [
+    { id: 'opencode-go', name: 'OpenCode Go', models: { 'model-a': { id: 'model-a', name: 'Go Model A' } } },
+    { id: 'opencode', name: 'OpenCode', models: { 'zen-a': { id: 'zen-a', name: 'Zen Model A' } } },
+    { id: 'openrouter', name: 'OpenRouter', models: { 'or-a': { id: 'or-a', name: 'Router A' } } },
+  ],
+  default: { 'opencode-go': 'model-a' },
+};
+
+const session: OpencodeSession = {
+  id: 'ses_1',
+  title: 'Session',
+  version: 'test',
+  directory: '/ws',
+  agent: 'orchestrator',
+  time: { created: 1, updated: 1 },
+};
+
+beforeEach(() => {
+  vi.mocked(office.apiGet).mockReset();
+  vi.mocked(office.apiGet).mockResolvedValue([] as never);
+  useStore.setState({
+    office: { status: 'active', serverUrl: 'http://x', workspace: '/ws', port: 1 },
+    agents: [
+      { name: 'orchestrator', mode: 'primary' },
+      { name: 'build', mode: 'primary' },
+      { name: 'plan', mode: 'primary' },
+      { name: 'fixer', mode: 'subagent' },
+    ],
+    providers,
+    sessions: [session],
+    selectedSession: null,
+    messages: {},
+    permissions: [],
+    autoApprove: false,
+    mode: '',
+    model: null,
+    variant: 'high',
+    toast: null,
+  });
+});
+
+describe('BottomConsole', () => {
+  it('populates mode, model and effort controls', async () => {
+    render(<BottomConsole />);
+
+    await waitFor(() => expect(screen.getByTestId('mode-select')).toHaveValue('orchestrator'));
+    const modes = await screen.getByTestId('mode-select').querySelectorAll('option');
+    expect([...modes].map((o) => o.value)).toEqual(['orchestrator', 'build', 'plan']);
+
+    const groups = await screen.getByTestId('model-select').querySelectorAll('optgroup');
+    expect([...groups].map((g) => g.getAttribute('label'))).toEqual([
+      'OpenCode Go',
+      'OpenCode Zen',
+      'openrouter',
+    ]);
+    expect(screen.getByTestId('model-select')).toHaveValue('opencode-go/model-a');
+
+    const efforts = [...screen.getByTestId('effort-select').querySelectorAll('option')].map((o) => o.value);
+    expect(efforts).toEqual(['low', 'high', 'max']);
+  });
+
+  it('changes selections through the store', async () => {
+    const user = userEvent.setup();
+    render(<BottomConsole />);
+    await waitFor(() => expect(screen.getByTestId('mode-select')).toHaveValue('orchestrator'));
+
+    await user.selectOptions(screen.getByTestId('mode-select'), 'build');
+    await user.selectOptions(screen.getByTestId('model-select'), 'opencode/zen-a');
+    await user.selectOptions(screen.getByTestId('effort-select'), 'max');
+
+    expect(useStore.getState().mode).toBe('build');
+    expect(useStore.getState().model).toEqual({ providerID: 'opencode', modelID: 'zen-a' });
+    expect(useStore.getState().variant).toBe('max');
+  });
+
+  it('sends a prompt and clears the composer', async () => {
+    const sendPrompt = vi.fn().mockResolvedValue(undefined);
+    useStore.setState({ sendPrompt });
+    const user = userEvent.setup();
+    render(<BottomConsole />);
+
+    await user.type(screen.getByTestId('console-input'), 'hello agents');
+    await user.click(screen.getByTestId('console-send'));
+
+    await waitFor(() => expect(sendPrompt).toHaveBeenCalledWith('hello agents', []));
+    expect(screen.getByTestId('console-input')).toHaveValue('');
+  });
+
+  it('sends on Enter but not Shift+Enter', async () => {
+    const sendPrompt = vi.fn().mockResolvedValue(undefined);
+    useStore.setState({ sendPrompt });
+    const user = userEvent.setup();
+    render(<BottomConsole />);
+
+    const input = screen.getByTestId('console-input');
+    await user.type(input, 'line one{Shift>}{Enter}{/Shift}line two');
+    expect(sendPrompt).not.toHaveBeenCalled();
+
+    await user.type(input, '{Enter}');
+    await waitFor(() => expect(sendPrompt).toHaveBeenCalledWith('line one\nline two', []));
+  });
+
+  it('toggles Allow All Permissions', async () => {
+    const user = userEvent.setup();
+    render(<BottomConsole />);
+    const box = screen.getByTestId('autoapprove');
+    expect(box).toHaveAttribute('aria-checked', 'false');
+    await user.click(box);
+    expect(box).toHaveAttribute('aria-checked', 'true');
+    expect(useStore.getState().autoApprove).toBe(true);
+  });
+
+  it('disables the controls while the server is switching', () => {
+    useStore.setState({ office: { status: 'starting', serverUrl: null, workspace: '/ws', port: null } });
+    render(<BottomConsole />);
+
+    expect(screen.getByTestId('console-send')).toBeDisabled();
+    expect(screen.getByTestId('mode-select')).toBeDisabled();
+    expect(screen.getByTestId('model-select')).toBeDisabled();
+    expect(screen.getByTestId('effort-select')).toBeDisabled();
+    expect(screen.getByTestId('console-attach')).toBeDisabled();
+  });
+
+  it('searches files with @ and inserts the chosen path', async () => {
+    vi.mocked(office.apiGet).mockResolvedValue(['src/app.ts', 'notes.txt'] as never);
+    const user = userEvent.setup();
+    render(<BottomConsole />);
+
+    const input = screen.getByTestId('console-input');
+    await user.click(input);
+    await user.type(input, '@app');
+
+    const menu = await screen.findByTestId('file-autocomplete');
+    const option = await waitFor(() => {
+      const el = [...menu.querySelectorAll('[role="option"]')].find((n) =>
+        n.textContent?.includes('src/app.ts'),
+      );
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    });
+    await user.click(option);
+
+    expect(screen.getByTestId('console-input')).toHaveValue('@src/app.ts ');
+  });
+
+  it('adds and removes an attachment', async () => {
+    const user = userEvent.setup();
+    render(<BottomConsole />);
+
+    const file = new File(['hello'], 'note.txt', { type: 'text/plain' });
+    await user.upload(document.querySelector('input[type="file"]') as HTMLInputElement, file);
+
+    expect(await screen.findByText('note.txt')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /remove note\.txt/i }));
+    expect(screen.queryByText('note.txt')).not.toBeInTheDocument();
+  });
+
+  it('renders the session history button in the console', () => {
+    render(<BottomConsole />);
+    expect(screen.getByTestId('session-history-button')).toBeInTheDocument();
+  });
+});

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Spawned by the Electron main process as: opencode serve --port <p> --print-logs
+# The mock ignores the subcommand and parses --port itself.
+exec node "$(dirname "$0")/mock-opencode.mjs" "$@"
