@@ -58,7 +58,8 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
-      "package.json"
+      "package.json",
+      "LICENSE"
     ],
     "mac": {
       "category": "public.app-category.developer-tools",

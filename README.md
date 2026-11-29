@@ -102,8 +102,11 @@ through the OpenCode server itself.
 ## Assets & licensing
 
 - **Code** is released under the [MIT License](LICENSE).
-- **Fonts** (`public/assets/fonts`) are third-party: *Press Start 2P* and *VT323*,
-  both under the SIL Open Font License 1.1 — see `public/assets/fonts/LICENSE.md`.
+- **Fonts** (`public/assets/fonts`) are third-party assets under the **SIL Open Font
+  License 1.1**, which **permits commercial use** (bundle/embed/sell with the software;
+  not sold standalone): *Press Start 2P* (© 2012 The Press Start 2P Project Authors,
+  Reserved Font Name "Press Start 2P") and *VT323* (© 2011 The VT323 Project Authors).
+  Full text + attribution: `public/assets/fonts/OFL.txt` and `LICENSE.md`.
 - **Pixel art** (the office plates and character sprites) is bundled for the app
   to run. Redistribution rights for the art are **not** covered by the MIT license;
   confirm you hold the rights before republishing. Large source art (`.jpeg`) is
