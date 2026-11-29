@@ -8,6 +8,7 @@ import { pickDeskAt, type SpriteRect } from '../lib/hit-test';
 import manifestData from '../data/sprites.json';
 import chairsData from '../data/chairs.json';
 import seatingData from '../data/seating.json';
+import { SOFA_OCCLUDER } from '../data/sofas';
 import {
   CHARACTER_ANIMATIONS,
   SEAT_OFFSET_Y,
@@ -410,6 +411,26 @@ function OfficeCanvasImpl({ onViewChange }: Props) {
         ctx.drawImage(img, left, top, drawW, drawH);
       }
       ctx.restore();
+
+      // Re-stamp the couch front over the sprite's lap/legs so it sits IN the
+      // couch. Done immediately (painter's order) so a nearer spot drawn later
+      // is never erased by this occluder.
+      const base = baseRef.current;
+      if (base && base.complete && base.naturalWidth > 0) {
+        for (const r of SOFA_OCCLUDER[spot] ?? []) {
+          ctx.drawImage(
+            base,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            ox + (r.x + roomOffset) * scale,
+            oy + r.y * scale,
+            r.w * scale,
+            r.h * scale,
+          );
+        }
+      }
     };
 
     const draw = (time: number) => {
