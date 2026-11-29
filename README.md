@@ -107,12 +107,11 @@ through the OpenCode server itself.
   not sold standalone): *Press Start 2P* (© 2012 The Press Start 2P Project Authors,
   Reserved Font Name "Press Start 2P") and *VT323* (© 2011 The VT323 Project Authors).
   Full text + attribution: `public/assets/fonts/OFL.txt` and `LICENSE.md`.
-- **Pixel art** (the office plates and character sprites) is bundled for the app
-  to run. Redistribution rights for the art are **not** covered by the MIT license;
-  confirm you hold the rights before republishing. Large source art (`.jpeg`) is
-  intentionally **not** committed — only optimized `.webp` runtime assets ship. To
-  regenerate them, place the originals in `assets-src/` (git-ignored) and run the
-  asset scripts.
+- **Pixel art** (office plates + character sprites) is **AI-generated with Google
+  Gemini** — see [`NOTICE`](NOTICE). It is included so the app can run; it is **not**
+  covered by the MIT license, and the authors make no exclusive copyright claim over
+  it (it is used under Google's Gemini terms). Large source `.jpeg` art is not
+  committed — only optimized `.webp` runtime assets ship; regenerate via `assets-src/`.
 
 ## Contributing
 

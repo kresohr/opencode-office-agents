@@ -1,0 +1,32 @@
+OpenCode Office OS — NOTICE
+
+This project bundles content of several kinds, under different terms.
+
+## Source code
+Licensed under the MIT License. Copyright (c) 2026 OpenCode Office contributors.
+See the `LICENSE` file.
+
+## Fonts
+"Press Start 2P" — Copyright 2012 The Press Start 2P Project Authors
+(cody@zone38.net), with Reserved Font Name "Press Start 2P".
+"VT323" — Copyright 2011 The VT323 Project Authors (peter.hull@oikoi.com).
+Both are licensed under the SIL Open Font License 1.1.
+See `public/assets/fonts/OFL.txt` and `public/assets/fonts/LICENSE.md`.
+
+## Pixel-art design — AI-generated with Google Gemini
+The visual design of this project is AI-generated. Specifically, the isometric
+office background plates, the character sprite sheet, and the seating-character
+sheet were generated using **Google Gemini** (Google's generative AI), and were
+produced for use in this project.
+
+These images are included so the application can render the office scene. Because
+they are AI-generated, the project authors make no claim of exclusive copyright over
+them; they are used in accordance with Google's Gemini terms of service. The MIT
+license above applies to the source code only and does not extend to this
+AI-generated artwork.
+
+The large source images (`.jpeg`) are AI-generated as well and are kept only as
+local, git-ignored regeneration inputs in `assets-src/`; only the optimized `.webp`
+runtime assets are distributed with the app. Pixel-art assets are bundled for
+runtime use; anyone redistributing or republishing them should review the applicable
+Google Gemini terms for their use.

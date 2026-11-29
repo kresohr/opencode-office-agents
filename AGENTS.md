@@ -97,7 +97,7 @@ scripts/              asset + calibration tooling (verify-scene.mjs = pixel chec
 ## Open source / licensing
 
 - Code: MIT (`LICENSE`). Fonts: SIL OFL 1.1 (`public/assets/fonts/LICENSE.md`). Pixel art is
-  bundled for runtime but its redistribution rights are the author's responsibility.
+  AI-generated with Google Gemini and is not MIT-licensed — see `NOTICE`.
 - Renderer hardening: `contextIsolation`, `sandbox: true`, a production CSP (injected by
   `vite.config.ts`), and a React error boundary. Usage lookup reads local OpenCode creds only
   to query the user's own quota (see README "Privacy").
