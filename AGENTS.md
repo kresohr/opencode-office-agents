@@ -67,9 +67,9 @@ src/data/chairs.json  calibrated chair + monitor boxes (seat alignment, monitor 
 src/lib/hit-test.ts   full-sprite click hit testing (agent -> session)
 src/lib/animation.ts  deterministic frame/crossfade/glow helpers
 src/ui/WorkspaceMenu.tsx  recent-workspaces dropdown (5 recents + Browse)
-public/assets/        office-new-off-screens.webp (runtime base), office-new-on-screens.webp (lit monitors), officefull.webp/officefull-dark.webp (fallbacks), office-new-chill.webp (legacy, unused), fonts/
-public/sprites/       chroma-keyed sprite atlas + manifest.json + seat-*.png (sofa characters)
-assets-src/           large source .jpeg art (git-ignored; regeneration inputs only)
+public/assets/        office-new-off-screens.webp (plain plate), office-new-on-screens.webp (lit monitors), office-new-chill.webp (lounge plate; sofa characters baked in), fonts/
+public/sprites/       chroma-keyed seated sprites + manifest.json (only the ~15 sprites the renderer uses)
+assets-src/           large source art (.jpeg/.webp, git-ignored; regeneration inputs only)
 scripts/              asset + calibration tooling (verify-scene.mjs = pixel checks)
 ```
 

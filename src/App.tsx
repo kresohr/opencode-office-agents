@@ -109,11 +109,26 @@ export default function App() {
       text: string;
       icon: IconKey | null;
       working: boolean;
+      latest: boolean;
       estimateW: number;
       estimateH: number;
     };
     const raw: Bubble[] = [];
     void viewTick;
+    // The agent whose session was most recently active (latest prompt result).
+    // Only consider agents that will actually render a bubble.
+    let latestId: string | null = null;
+    let latestAt = -Infinity;
+    for (const it of scene.items) {
+      if (it.kind === 'sofa' && !it.box) continue;
+      if (it.kind === 'desk' && it.deskId == null) continue;
+      if (!it.working && scene.workingCount > 0) continue;
+      const at = it.session.time?.updated ?? 0;
+      if (at > latestAt) {
+        latestAt = at;
+        latestId = it.session.id;
+      }
+    }
     for (const item of scene.items) {
       // Bubbles are mirrors of rendered agents: never create one for an item
       // the canvas cannot draw (e.g. a sofa without a crop or a desk without a
@@ -147,6 +162,7 @@ export default function App() {
         text: item.working ? summarizePart(part) : '',
         icon: item.working ? iconFor(permSessions.has(session.id), part) : 'chat',
         working: item.working,
+        latest: session.id === latestId,
         estimateW: item.working ? 260 : 150,
         estimateH: item.working ? 46 : 38,
       });
@@ -204,6 +220,12 @@ export default function App() {
           >
             <span className="grow" style={{ minWidth: 0 }}>
               <span className="bubble-name">{b.name}</span>
+              {b.latest && (
+                <span className="bubble-latest" data-testid="bubble-latest">
+                  <span className="bubble-latest-dot" aria-hidden="true" />
+                  Latest active
+                </span>
+              )}
               {b.working && (
                 <span className="bubble-text" title={b.text}>{b.text}</span>
               )}

@@ -221,13 +221,6 @@ function OfficeCanvasImpl({ onViewChange }: Props) {
     const base = new Image();
     base.decoding = 'async';
     base.src = asset(OFFICE.src.replace(/^\//, ''));
-    base.onerror = () => {
-      base.onerror = () => {
-        base.onerror = null;
-        base.src = asset('assets/officefull.webp');
-      };
-      base.src = asset('assets/officefull-dark.webp');
-    };
     base.onload = () => onViewChange?.();
     baseRef.current = base;
 

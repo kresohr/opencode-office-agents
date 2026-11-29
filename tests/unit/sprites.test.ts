@@ -9,9 +9,11 @@ const manifest = JSON.parse(
 ) as Array<{ name: string; kind: 'sprite' | 'icon'; w: number; h: number; anchor: { x: number; y: number } }>;
 
 describe('sprite manifest', () => {
-  it('has a complete character roster', () => {
-    const r0 = manifest.filter((m) => m.name.startsWith('char-r0-'));
-    expect(r0.length).toBeGreaterThanOrEqual(10);
+  it('contains the seated character sprites the renderer draws', () => {
+    const names = new Set(manifest.map((m) => m.name));
+    for (const seated of ['char-r1-00', 'char-r2-00', 'char-r3-00', 'char-r2-08']) {
+      expect(names.has(seated)).toBe(true);
+    }
   });
 
   it('contains the status icons the UI relies on', () => {

@@ -448,6 +448,39 @@ a:focus-visible {
   display: block;
   margin-bottom: 3px;
 }
+/* "Latest active" marker: red label + pulsing red dot, under the agent name. */
+.bubble .bubble-latest {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 3px;
+  font-family: var(--font-pixel);
+  font-size: 6px;
+  line-height: 1.1;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #ff4d4d;
+}
+.bubble .bubble-latest-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ff2e2e;
+  box-shadow: 0 0 3px #ff2e2e, 0 0 7px #ff2e2e;
+  animation: latest-dot-pulse 1s ease-in-out infinite;
+}
+@keyframes latest-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    box-shadow: 0 0 2px #ff2e2e;
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 6px #ff2e2e, 0 0 12px #ff2e2e;
+  }
+}
 .bubble .bubble-text {
   display: block;
   overflow: hidden;

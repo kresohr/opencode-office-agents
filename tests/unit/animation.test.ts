@@ -91,13 +91,15 @@ describe('character animation data', () => {
     }
   });
 
-  it('only references sprites that exist in the atlas', () => {
+  it('only references seated sprites that exist in the atlas', () => {
+    // Idle agents are baked into the lounge plate (office-new-chill.webp), so an
+    // `anim.idle` name is only a marker label, not a sprite file we must ship.
+    // Only the seated frames the renderer actually draws must exist.
     for (const anim of Object.values(CHARACTER_ANIMATIONS)) {
       for (const frame of anim.seated) {
         const { name } = parseFrame(frame);
         expect(spriteNames.has(name), `missing ${name}`).toBe(true);
       }
-      expect(spriteNames.has(anim.idle)).toBe(true);
     }
   });
 

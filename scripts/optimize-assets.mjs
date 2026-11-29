@@ -14,11 +14,11 @@ for (const [src, out, width] of previews) {
   console.log(out, Math.round(fs.statSync(out).size / 1024) + 'KB');
 }
 
-// Optimized runtime assets
-await sharp('assets-src/office.jpeg').resize({ width: 2048, withoutEnlargement: true }).webp({ quality: 82, effort: 5 }).toFile('public/assets/office.webp');
-await sharp('assets-src/preview.jpeg').resize({ width: 1600, withoutEnlargement: true }).webp({ quality: 80, effort: 5 }).toFile('public/assets/preview.webp');
-const meta = await sharp('assets-src/characters.jpeg').metadata();
-await sharp('assets-src/characters.jpeg').webp({ quality: 88, effort: 5 }).toFile('public/assets/characters.webp');
+// Build intermediates live in the git-ignored assets-src/ (not shipped). The
+// runtime plates (office-new-*.webp) are produced by build-new-office-assets.mjs.
+await sharp('assets-src/office.jpeg').resize({ width: 2048, withoutEnlargement: true }).webp({ quality: 82, effort: 5 }).toFile('assets-src/office.webp');
+await sharp('assets-src/preview.jpeg').resize({ width: 1600, withoutEnlargement: true }).webp({ quality: 80, effort: 5 }).toFile('assets-src/preview.webp');
+await sharp('assets-src/characters.jpeg').webp({ quality: 88, effort: 5 }).toFile('assets-src/characters.webp');
 for (const f of ['office', 'preview', 'characters']) {
-  console.log('public/assets/' + f + '.webp', Math.round(fs.statSync('public/assets/' + f + '.webp').size / 1024) + 'KB');
+  console.log('assets-src/' + f + '.webp', Math.round(fs.statSync('assets-src/' + f + '.webp').size / 1024) + 'KB');
 }

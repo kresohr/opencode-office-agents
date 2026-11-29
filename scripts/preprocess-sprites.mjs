@@ -2,7 +2,7 @@ import sharp from 'sharp';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const SRC = 'public/assets/characters.webp';
+const SRC = 'assets-src/characters.webp';
 const OUT = 'public/sprites';
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
