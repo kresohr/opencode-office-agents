@@ -37,9 +37,13 @@ async function debugValue<T = number>(page: Page, key: string): Promise<T> {
 }
 
 async function expectBubblesMatchMarkers(page: Page): Promise<void> {
-  const markerIds = (
+  // While any agent is working the sofas are empty and idle agents are hidden,
+  // so only working ("active") markers should have a bubble.
+  const activeIds = (
     await page.$$eval('[data-testid="agent-state"]', (els) =>
-      els.map((el) => (el as HTMLElement).dataset.sessionId ?? ''),
+      els
+        .filter((el) => (el as HTMLElement).dataset.state === 'active')
+        .map((el) => (el as HTMLElement).dataset.sessionId ?? ''),
     )
   ).sort();
   const bubbleIds = (
@@ -47,7 +51,7 @@ async function expectBubblesMatchMarkers(page: Page): Promise<void> {
       els.map((el) => (el as HTMLElement).dataset.sessionId ?? ''),
     )
   ).sort();
-  expect(bubbleIds).toEqual(markerIds);
+  expect(bubbleIds).toEqual(activeIds);
 }
 
 /**
@@ -108,11 +112,13 @@ test('more than ten working agents open a second fitted room', async ({ office }
     )
     .toBe(2);
 
-  // Bubbles are a 1:1 mirror of the rendered agent markers; the idle child
-  // stays in room 0 and no invisible overflow item gets a bubble.
-  const markerIds = (
+  // While agents are working, idle agents are hidden (empty sofas → no bubble),
+  // so bubbles are a 1:1 mirror of the working ("active") markers only.
+  const activeIds = (
     await page.$$eval('[data-testid="agent-state"]', (els) =>
-      els.map((el) => (el as HTMLElement).dataset.sessionId ?? ''),
+      els
+        .filter((el) => (el as HTMLElement).dataset.state === 'active')
+        .map((el) => (el as HTMLElement).dataset.sessionId ?? ''),
     )
   ).sort();
   const bubbleIds = (
@@ -120,7 +126,7 @@ test('more than ten working agents open a second fitted room', async ({ office }
       els.map((el) => (el as HTMLElement).dataset.sessionId ?? ''),
     )
   ).sort();
-  expect(bubbleIds).toEqual(markerIds);
+  expect(bubbleIds).toEqual(activeIds);
 
   const controls = page.getByTestId('zoom-controls');
   await expect(controls).toBeVisible();

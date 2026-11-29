@@ -7,8 +7,6 @@ import { asset } from '../lib/assets';
 import { pickDeskAt, type SpriteRect } from '../lib/hit-test';
 import manifestData from '../data/sprites.json';
 import chairsData from '../data/chairs.json';
-import seatingData from '../data/seating.json';
-import { SOFA_OCCLUDER } from '../data/sofas';
 import {
   CHARACTER_ANIMATIONS,
   SEAT_OFFSET_Y,
@@ -36,19 +34,6 @@ interface ChairEntry {
 }
 const CHAIRS = chairsData as unknown as ChairEntry[];
 const CHAIR_BY_ID = new Map(CHAIRS.map((entry) => [entry.id, entry]));
-
-interface SeatEntry {
-  name: string;
-  w: number;
-  h: number;
-  anchor: { x: number; y: number };
-  spot: number;
-}
-const SEATING = seatingData as unknown as SeatEntry[];
-const SEATING_BY_SPOT = new Map(SEATING.map((entry) => [entry.spot, entry]));
-/** Right-side sofa seats are mirrored so each character faces the coffee table. */
-const SOFA_FLIP: Record<number, boolean> = { 4: true };
-const sofaFlipFor = (spot: number): boolean => Boolean(SOFA_FLIP[spot]);
 
 export const sceneView = {
   scale: 1,
@@ -158,7 +143,7 @@ function OfficeCanvasImpl({ onViewChange }: Props) {
   const hitSessionsRef = useRef<Map<number, string>>(new Map());
   const baseRef = useRef<HTMLImageElement | null>(null);
   const onRef = useRef<HTMLImageElement | null>(null);
-  const seatSpritesRef = useRef<Record<string, HTMLImageElement>>({});
+  const chillRef = useRef<HTMLImageElement | null>(null);
   const spritesRef = useRef<Record<string, HTMLImageElement>>({});
   const sceneRef = useRef(
     buildScene(
@@ -253,14 +238,14 @@ function OfficeCanvasImpl({ onViewChange }: Props) {
     on.src = asset('assets/office-new-on-screens.webp');
     onRef.current = on;
 
-    // Idle/sofa characters: transparent seated sprites split from the new
-    // seating sheet. Drawn on top of the empty base-plate sofas.
-    for (const entry of SEATING) {
-      const img = new Image();
-      img.decoding = 'async';
-      img.src = asset(`sprites/${entry.name}.png`);
-      seatSpritesRef.current[entry.name] = img;
-    }
+    // Lounge plate: identical room with the five sofa characters baked in. Shown
+    // when no agent is working (the "full room" look); replaced by the plain
+    // plate whenever anyone is working.
+    const chill = new Image();
+    chill.decoding = 'async';
+    chill.src = asset('assets/office-new-chill.webp');
+    chill.onload = () => onViewChange?.();
+    chillRef.current = chill;
 
     // Only load sprites that are actually used by the seated animation sets.
     // There are dozens of frames in the atlas; most never appear here.
@@ -380,59 +365,6 @@ function OfficeCanvasImpl({ onViewChange }: Props) {
       );
     };
 
-    /**
-     * Draw an idle agent's baked seating sprite on its sofa spot. The sprite is
-     * contained to the spot box (so it never bleeds past the calibrated
-     * character rect) and bottom-centre anchored on the spot's bottom edge.
-     */
-    const drawSeat = (item: SceneItem) => {
-      const box = item.box;
-      const spot = item.spotIndex;
-      if (!box || spot == null) return;
-      const seat = SEATING_BY_SPOT.get(spot);
-      if (!seat) return;
-      const img = seatSpritesRef.current[seat.name];
-      if (!img || !img.complete || img.naturalWidth === 0) return;
-      const { scale, ox, oy } = sceneView;
-      const roomOffset = item.room * (OFFICE.width + ROOM_GAP);
-      const fit = Math.min(box.w / seat.w, box.h / seat.h);
-      const drawW = seat.w * fit * scale;
-      const drawH = seat.h * fit * scale;
-      const centerX = ox + (box.x + roomOffset + box.w / 2) * scale;
-      const baseY = oy + (box.y + box.h) * scale;
-      const left = centerX - seat.anchor.x * fit * scale;
-      const top = baseY - seat.anchor.y * fit * scale;
-      ctx.save();
-      if (sofaFlipFor(spot)) {
-        ctx.translate(left + drawW, top);
-        ctx.scale(-1, 1);
-        ctx.drawImage(img, 0, 0, drawW, drawH);
-      } else {
-        ctx.drawImage(img, left, top, drawW, drawH);
-      }
-      ctx.restore();
-
-      // Re-stamp the couch front over the sprite's lap/legs so it sits IN the
-      // couch. Done immediately (painter's order) so a nearer spot drawn later
-      // is never erased by this occluder.
-      const base = baseRef.current;
-      if (base && base.complete && base.naturalWidth > 0) {
-        for (const r of SOFA_OCCLUDER[spot] ?? []) {
-          ctx.drawImage(
-            base,
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            ox + (r.x + roomOffset) * scale,
-            oy + r.y * scale,
-            r.w * scale,
-            r.h * scale,
-          );
-        }
-      }
-    };
-
     const draw = (time: number) => {
       if (disposed) return;
       raf = requestAnimationFrame(draw);
@@ -476,14 +408,20 @@ function OfficeCanvasImpl({ onViewChange }: Props) {
         }
       }
 
-      // Backdrop + duplicated office plates. Each extra room is the same plate
-      // shifted by the office width plus a visible gutter.
+      // Backdrop + duplicated office plates. With no agent working we show the
+      // "lounge" plate (sofa characters baked in); otherwise the plain plate
+      // (empty sofas), so idle agents are only visible when the room is idle.
+      const chill = chillRef.current;
+      const plate =
+        scene.workingCount === 0 && chill && chill.complete && chill.naturalWidth > 0
+          ? chill
+          : office;
       ctx.fillStyle = '#08090b';
       ctx.fillRect(0, 0, sceneView.cw, sceneView.ch);
       for (let room = 0; room < scene.rooms; room++) {
         const roomOffset = room * (OFFICE.width + ROOM_GAP);
         ctx.drawImage(
-          office,
+          plate,
           ox + roomOffset * scale,
           oy,
           OFFICE.width * scale,
@@ -606,19 +544,21 @@ function OfficeCanvasImpl({ onViewChange }: Props) {
           }
         } else if (item.kind === 'sofa') {
           if (animStates[sid]) animStates[sid].active = false;
-          // Lounge on the sofa in the split seating sprite; no standing sprite.
-          drawSeat(item);
-          const box = item.box;
-          if (box) {
-            const roomOffset = item.room * (OFFICE.width + ROOM_GAP);
-            pushHit(
-              key,
-              ox + (box.x + roomOffset) * scale,
-              oy + box.y * scale,
-              box.w * scale,
-              box.h * scale,
-            );
-            hitSessionsRef.current.set(key, sid);
+          // Idle agents are baked into the lounge plate and only shown when no
+          // one is working; otherwise the sofas are drawn empty, so skip them.
+          if (scene.workingCount === 0) {
+            const box = item.box;
+            if (box) {
+              const roomOffset = item.room * (OFFICE.width + ROOM_GAP);
+              pushHit(
+                key,
+                ox + (box.x + roomOffset) * scale,
+                oy + box.y * scale,
+                box.w * scale,
+                box.h * scale,
+              );
+              hitSessionsRef.current.set(key, sid);
+            }
           }
         }
 

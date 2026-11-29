@@ -11,7 +11,6 @@ import { agentLabel, newestPart, summarizePart } from './lib/format';
 import { buildScene } from './lib/scene';
 import { asset } from './lib/assets';
 import spritesData from './data/sprites.json';
-import seatingData from './data/seating.json';
 import { CHARACTER_ANIMATIONS, SEAT_OFFSET_Y, rosterForDesk } from './data/animation';
 import { parseFrame } from './lib/animation';
 
@@ -35,17 +34,6 @@ interface SpriteMeta {
 
 const SPRITE_META = new Map(
   (spritesData as unknown as SpriteMeta[]).map((entry) => [entry.name, entry]),
-);
-
-interface SeatMeta {
-  name: string;
-  w: number;
-  h: number;
-  anchor: { x: number; y: number };
-  spot: number;
-}
-const SEATING_BY_SPOT = new Map(
-  (seatingData as unknown as SeatMeta[]).map((entry) => [entry.spot, entry]),
 );
 
 function iconFor(
@@ -132,6 +120,9 @@ export default function App() {
       // slot). This keeps bubbles from floating over empty furniture.
       if (item.kind === 'sofa' && !item.box) continue;
       if (item.kind === 'desk' && item.deskId == null) continue;
+      // While anyone is working the sofas are drawn empty (plain plate), so
+      // idle agents are hidden and must not get an orphaned bubble.
+      if (!item.working && scene.workingCount > 0) continue;
       const session = item.session;
       const part = newestPart(messages[session.id]);
       const point = sceneToScreen(item.x, item.y);
@@ -144,17 +135,9 @@ export default function App() {
         const spriteH = (meta?.h ?? 260) * SPRITE_DRAW_SCALE * sceneView.scale;
         y = point.y + SEAT_OFFSET_Y * sceneView.scale - spriteH - 14;
       } else {
-        // Idle agents lounge on sofas: anchor the bubble just above the drawn
-        // seating sprite's head. The sprite is contained to the spot box and
-        // bottom-anchored, so the head sits below the box top by its height.
-        const box = item.box;
-        const seat = SEATING_BY_SPOT.get(item.spotIndex ?? 0);
-        let headPlateY = item.y;
-        if (box && seat) {
-          const fit = Math.min(box.w / seat.w, box.h / seat.h);
-          headPlateY = box.y + box.h - seat.h * fit;
-        }
-        y = sceneToScreen(item.x, headPlateY).y - 6;
+        // Idle agents are baked into the lounge plate; the bubble sits just
+        // above the sofa spot (item.y is the spot's top-centre).
+        y = point.y - 6;
       }
       raw.push({
         sessionId: session.id,
