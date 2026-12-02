@@ -37,7 +37,7 @@ jobs:
       - run: npm run test:unit
 
       - run: npm run build:web
-      - run: npx electron-builder --win --x64
+      - run: npx electron-builder --win --x64 --publish never
 
       - name: Attach Windows installer
         shell: bash
@@ -65,7 +65,7 @@ jobs:
       - run: npm run test:unit
 
       - run: npm run build:web
-      - run: npx electron-builder --linux --x64
+      - run: npx electron-builder --linux --x64 --publish never
 
       - name: Attach Linux packages
         shell: bash

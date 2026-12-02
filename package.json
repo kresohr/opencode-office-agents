@@ -6,7 +6,10 @@
   "private": true,
   "type": "module",
   "main": "dist-electron/main.js",
-  "author": "OpenCode Office contributors",
+  "author": {
+    "name": "OpenCode Office contributors",
+    "email": "kresohr@users.noreply.github.com"
+  },
   "license": "MIT",
   "keywords": [
     "opencode",
@@ -96,7 +99,9 @@
         "AppImage",
         "deb"
       ],
-      "artifactName": "${name}-${version}-linux-${arch}.${ext}"
+      "artifactName": "${name}-${version}-linux-${arch}.${ext}",
+      "maintainer": "OpenCode Office contributors <kresohr@users.noreply.github.com>",
+      "syncDesktopName": true
     }
   },
   "dependencies": {
@@ -124,5 +129,6 @@
     "vite": "^8.4.0",
     "vite-plugin-electron": "^1.2.0",
     "vitest": "^5.1.2"
-  }
+  },
+  "desktopName": "opencode-office-os.desktop"
 }
