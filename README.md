@@ -1,5 +1,7 @@
 # OpenCode Office OS
 
+![OpenCode Office OS robot office](docs/hero.png)
+
 A retro pixel-art **single-room robot office** for [OpenCode](https://opencode.ai)
 agents. Your root session appears as one of the two humans baked into the room
 (the orchestrator), while busy subagents take over stationary robot stands on the
@@ -7,6 +9,11 @@ checker floor. Busy robots animate, show a name/activity label, and open their
 session terminal when clicked; idle robots keep animating unattended.
 
 > **Unofficial.** This project is not affiliated with or endorsed by OpenCode.
+
+> **Recommended companion:** Office OS is best used with the
+> [**oh-my-opencode-slim**](https://github.com/alvinunreal/oh-my-opencode-slim)
+> plugin. It visualizes the multi-agent session tree the plugin creates, and the
+> built-in config editor targets the plugin's `oh-my-opencode-slim.json`.
 
 ## What you get
 
