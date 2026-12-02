@@ -1,7 +1,7 @@
 {
   "name": "opencode-office-os",
   "productName": "OpenCode Office OS",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Retro single-room robot office UI for OpenCode agents (Electron + React).",
   "private": true,
   "type": "module",
@@ -86,7 +86,8 @@
       "icon": "build/icon.png",
       "target": [
         "nsis"
-      ]
+      ],
+      "artifactName": "${name}-${version}-win-${arch}.${ext}"
     },
     "linux": {
       "icon": "build/icon.png",
@@ -94,10 +95,12 @@
       "target": [
         "AppImage",
         "deb"
-      ]
+      ],
+      "artifactName": "${name}-${version}-linux-${arch}.${ext}"
     }
   },
   "dependencies": {
+    "cross-spawn": "^7.1.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"
@@ -108,6 +111,7 @@
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.13",
+    "@types/cross-spawn": "^6.0.6",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

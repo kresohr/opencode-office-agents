@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
 import type { Event as ElectronEvent, IpcMainInvokeEvent, OpenDialogOptions, WebContents, WebFrameMain } from 'electron';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
+import spawn from 'cross-spawn';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { pushRecent } from './lib/recent';
@@ -285,6 +286,28 @@ async function normalizeWorkspace(directory: string): Promise<string> {
 
 /* --------------------------- server lifecycle --------------------------- */
 
+/**
+ * Kill the managed server. On Windows the server may be a `.cmd` shim, so
+ * `cross-spawn` launches it through `cmd.exe`; kill the whole process tree
+ * instead of only the shell wrapper.
+ */
+function killChildTree(proc: ChildProcess, force: boolean): void {
+  if (!proc.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
+    } catch {
+      /* already gone */
+    }
+    return;
+  }
+  try {
+    proc.kill(force ? 'SIGKILL' : 'SIGTERM');
+  } catch {
+    /* already gone */
+  }
+}
+
 async function stopServer(): Promise<void> {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
@@ -313,19 +336,11 @@ async function stopServer(): Promise<void> {
     };
     proc.once('exit', finish);
     const timer = setTimeout(() => {
-      try {
-        proc.kill('SIGKILL');
-      } catch {
-        /* ignore */
-      }
+      killChildTree(proc, true);
       finish();
     }, STOP_GRACE_MS);
     timer.unref?.();
-    try {
-      proc.kill('SIGTERM');
-    } catch {
-      finish();
-    }
+    killChildTree(proc, false);
   });
 }
 
@@ -389,6 +404,7 @@ async function startServer(): Promise<OfficeState> {
       cwd: workspace,
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     });
     child = proc;
 
@@ -822,9 +838,5 @@ app.on('before-quit', (event) => {
 });
 
 process.on('exit', () => {
-  try {
-    child?.kill('SIGKILL');
-  } catch {
-    /* ignore */
-  }
+  if (child) killChildTree(child, true);
 });

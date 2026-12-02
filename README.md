@@ -63,7 +63,7 @@ session tree to the room (`src/lib/scene.ts`):
 
 ## Install
 
-macOS on Apple Silicon via Homebrew:
+### macOS (Apple Silicon)
 
 ```bash
 brew tap kresohr/tap
@@ -73,9 +73,22 @@ brew install --cask opencode-office-os
 
 `brew trust` is required by Homebrew 7+ for third-party taps.
 
-The v1 build is ad-hoc signed but **not notarized**. On first launch macOS may
+The macOS build is ad-hoc signed but **not notarized**. On first launch macOS may
 say the app is damaged or cannot be verified; open **System Settings → Privacy &
 Security**, find the OpenCode Office OS notice, and click **Open Anyway** once.
+
+### Windows (x64)
+
+Download the `.exe` installer from the
+[latest release](https://github.com/kresohr/opencode-office-agents/releases/latest).
+The installer is unsigned, so Windows SmartScreen may show
+“Windows protected your PC” — choose **More info → Run anyway**.
+
+### Linux (x64)
+
+Download the `.AppImage` or `.deb` package from the
+[latest release](https://github.com/kresohr/opencode-office-agents/releases/latest).
+The packages are unsigned, which is normal for AppImage/deb builds.
 
 ## Run from source
 

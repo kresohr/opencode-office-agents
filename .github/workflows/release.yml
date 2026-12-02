@@ -1,0 +1,72 @@
+name: Release Windows and Linux
+
+# Manual release build. Create the GitHub release (with the macOS artifacts)
+# first, then run:
+#   gh workflow run release.yml -f tag=v1.0.1
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to attach the installers to
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run typecheck:tests
+      - run: npm run test:unit
+
+      - run: npm run build:web
+      - run: npx electron-builder --win --x64
+
+      - name: Attach Windows installer
+        shell: bash
+        run: gh release upload "$TAG" release/*.exe --clobber
+
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run typecheck:tests
+      - run: npm run test:unit
+
+      - run: npm run build:web
+      - run: npx electron-builder --linux --x64
+
+      - name: Attach Linux packages
+        shell: bash
+        run: gh release upload "$TAG" release/*.AppImage release/*.deb --clobber
