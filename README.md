@@ -60,8 +60,11 @@ macOS on Apple Silicon via Homebrew:
 
 ```bash
 brew tap kresohr/tap
+brew trust kresohr/tap
 brew install --cask opencode-office-os
 ```
+
+`brew trust` is required by Homebrew 7+ for third-party taps.
 
 The v1 build is ad-hoc signed but **not notarized**. On first launch macOS may
 say the app is damaged or cannot be verified; open **System Settings → Privacy &
