@@ -7,9 +7,9 @@ import type {
   OpencodeSession,
   PermissionRequest,
   ProvidersResponse,
+  QuestionRequest,
 } from '../lib/office';
 import type { MessagePart } from '../shared/types';
-import type { DeskAnchor } from '../data/desks';
 import {
   apiGet,
   apiPost,
@@ -19,17 +19,12 @@ import {
   listSessions,
   onEvent,
   onState,
-  prompt,
   replyPermission,
+  replyQuestion,
+  rejectQuestion,
   request,
   restartServer,
 } from '../lib/office';
-import {
-  DEFAULT_DESKS,
-  loadDeskAnchors,
-  resetDeskAnchors,
-  saveDeskAnchors,
-} from '../data/desks';
 import { normalizeWorkspacePath, sessionInWorkspace } from '../lib/format';
 
 export type Variant = 'low' | 'high' | 'max';
@@ -52,19 +47,21 @@ interface Store {
   providers: ProvidersResponse | null;
   sessions: OpencodeSession[];
   selectedSession: string | null;
+  openTabs: string[];
   messages: Record<string, ChatMessage[]>;
   /** Per-session activity flag; true only while the agent is actually working. */
   busySessions: Record<string, boolean>;
   permissions: PermissionRequest[];
+  questions: QuestionRequest[];
   autoApprove: boolean;
   mode: string;
   model: { providerID: string; modelID: string } | null;
   variant: Variant;
-  calibration: boolean;
-  desks: DeskAnchor[];
   toast: Toast | null;
   ready: boolean;
   historyOpen: boolean;
+  /** Whether the session log panel is expanded above the bottom console. */
+  logsOpen: boolean;
 
   init: () => void;
   /** Apply a state snapshot from the bridge, resetting everything on workspace changes. */
@@ -75,9 +72,14 @@ interface Store {
   setSessionBusy: (id: string, busy: boolean) => void;
   setPermission: (permission: PermissionRequest) => void;
   resolvePermission: (id: string) => void;
+  setQuestion: (question: QuestionRequest) => void;
+  resolveQuestion: (id: string) => void;
+  answerQuestion: (id: string, answers: string[][]) => Promise<void>;
+  rejectQuestion: (id: string) => Promise<void>;
   sendPrompt: (text: string, attachments?: Attachment[]) => Promise<void>;
   openSession: (id: string) => void;
   closeSession: () => void;
+  closeTab: (id: string) => void;
   loadMessages: (id: string) => Promise<void>;
   prefetchMessages: (ids: string[]) => Promise<void>;
   abort: (id: string) => Promise<void>;
@@ -86,16 +88,14 @@ interface Store {
   setMode: (mode: string) => void;
   setModel: (model: { providerID: string; modelID: string } | null) => void;
   setVariant: (variant: Variant) => void;
-  toggleCalibration: () => void;
-  setDesks: (desks: DeskAnchor[]) => void;
-  saveDesks: () => void;
-  resetDesks: () => void;
   pushToast: (text: string, tone?: 'ok' | 'err') => void;
   retryServer: () => Promise<void>;
   newSession: () => Promise<string | null>;
   refreshSessions: () => Promise<void>;
   toggleHistory: () => void;
   closeHistory: () => void;
+  setLogsOpen: (open: boolean) => void;
+  toggleLogs: () => void;
 }
 
 let unsubState: (() => void) | null = null;
@@ -166,24 +166,36 @@ function normalizePermission(props: Record<string, unknown>): PermissionRequest 
   };
 }
 
+function normalizeQuestion(props: Record<string, unknown>): QuestionRequest | null {
+  const raw = (props.question && typeof props.question === 'object'
+    ? (props.question as Record<string, unknown>)
+    : props) as Record<string, unknown>;
+  const id = (raw.id as string) ?? (props.id as string) ?? (props.requestID as string);
+  const sessionID = (raw.sessionID as string) ?? (props.sessionID as string);
+  const questions = (raw.questions as QuestionRequest['questions']) ?? (props.questions as QuestionRequest['questions']);
+  if (!id || !sessionID || !Array.isArray(questions)) return null;
+  return { id, sessionID, questions };
+}
+
 export const useStore = create<Store>((set, get) => ({
   office: null,
   agents: [],
   providers: null,
   sessions: [],
   selectedSession: null,
+  openTabs: [],
   messages: {},
   busySessions: {},
   permissions: [],
+  questions: [],
   autoApprove: false,
   mode: '',
   model: null,
   variant: 'high',
-  calibration: false,
-  desks: loadDeskAnchors(),
   toast: null,
   ready: false,
   historyOpen: false,
+  logsOpen: false,
 
   init: () => {
     if (typeof window === 'undefined' || initialised) return;
@@ -222,12 +234,15 @@ export const useStore = create<Store>((set, get) => ({
         office,
         sessions: [],
         selectedSession: null,
+        openTabs: [],
         messages: {},
         busySessions: {},
         permissions: [],
+        questions: [],
         mode: '',
         model: null,
         historyOpen: false,
+        logsOpen: false,
         ready: false,
       });
       if (office.status === 'active') void syncWorkspaceData(epoch);
@@ -245,7 +260,7 @@ export const useStore = create<Store>((set, get) => ({
     const scoped = workspace
       ? sessions.filter((s) => sessionInWorkspace(s, workspace))
       : sessions;
-    const sorted = [...scoped].sort((a, b) => (b.time?.created ?? 0) - (a.time?.created ?? 0));
+    const sorted = scoped.toSorted((a, b) => (b.time?.created ?? 0) - (a.time?.created ?? 0));
     const root =
       sorted.find((s) => !s.parentID && s.agent === 'orchestrator') ??
       sorted.find((s) => !s.parentID);
@@ -328,6 +343,40 @@ export const useStore = create<Store>((set, get) => ({
     set({ permissions: get().permissions.filter((p) => p.id !== id) });
   },
 
+  setQuestion: (question) => {
+    const existing = get().questions;
+    if (existing.some((q) => q.id === question.id)) return;
+    set({ questions: [...existing, question] });
+  },
+
+  resolveQuestion: (id) => {
+    set({ questions: get().questions.filter((q) => q.id !== id) });
+  },
+
+  answerQuestion: async (id, answers) => {
+    const question = get().questions.find((q) => q.id === id);
+    if (!question) return;
+    get().resolveQuestion(id);
+    try {
+      await replyQuestion(question.sessionID, question.id, answers);
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : 'Answer failed', 'err');
+      set({ questions: [...get().questions, question] });
+    }
+  },
+
+  rejectQuestion: async (id) => {
+    const question = get().questions.find((q) => q.id === id);
+    if (!question) return;
+    get().resolveQuestion(id);
+    try {
+      await rejectQuestion(question.sessionID, question.id);
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : 'Reject failed', 'err');
+      set({ questions: [...get().questions, question] });
+    }
+  },
+
   sendPrompt: async (text, attachments = []) => {
     const state = get();
     if (!text.trim() && attachments.length === 0) return;
@@ -355,7 +404,7 @@ export const useStore = create<Store>((set, get) => ({
         );
         target =
           roots.find((s) => s.agent === 'orchestrator') ??
-          [...roots].sort((a, b) => (b.time?.created ?? 0) - (a.time?.created ?? 0))[0];
+          roots.toSorted((a, b) => (b.time?.created ?? 0) - (a.time?.created ?? 0))[0];
       }
 
       if (!target) {
@@ -396,7 +445,7 @@ export const useStore = create<Store>((set, get) => ({
       const res = await request('POST', `/session/${encodeURIComponent(target.id)}/prompt_async`, body);
       if (!res.ok) throw new Error(res.error || `Prompt failed (${res.status})`);
 
-      set({ selectedSession: target.id });
+      set({ selectedSession: target.id, logsOpen: true });
       get().closeHistory();
     } catch (err) {
       if (busyTargetId) get().setSessionBusy(busyTargetId, false);
@@ -411,11 +460,22 @@ export const useStore = create<Store>((set, get) => ({
     const session = state.sessions.find((s) => s.id === id);
     // Refuse sessions that belong to a different project.
     if (session && !sessionInWorkspace(session, state.office?.workspace)) return;
-    set({ selectedSession: id });
+    const tabs = state.openTabs.includes(id) ? state.openTabs : [...state.openTabs, id];
+    set({ selectedSession: id, openTabs: tabs, logsOpen: true });
     void get().loadMessages(id);
   },
 
-  closeSession: () => set({ selectedSession: null }),
+  closeSession: () => set({ selectedSession: null, logsOpen: false }),
+  closeTab: (id) => {
+    const state = get();
+    const tabs = state.openTabs.filter((t) => t !== id);
+    let next = state.selectedSession;
+    if (next === id) {
+      next = tabs.at(-1) ?? null;
+    }
+    set({ openTabs: tabs, selectedSession: next, logsOpen: next != null && state.logsOpen });
+    if (next) void get().loadMessages(next);
+  },
 
   loadMessages: async (id) => {
     const epoch = workspaceEpoch;
@@ -428,7 +488,7 @@ export const useStore = create<Store>((set, get) => ({
     }
   },
 
-  /** Seed each occupied desk with the tail of its transcript (bubble summaries). */
+  /** Seed each active session with the tail of its transcript (bubble summaries). */
   prefetchMessages: async (ids) => {
     const missing = ids.filter((id) => id && !get().messages[id]);
     if (missing.length === 0) return;
@@ -481,10 +541,12 @@ export const useStore = create<Store>((set, get) => ({
   setMode: (mode) => set({ mode }),
   setModel: (model) => set({ model }),
   setVariant: (variant) => set({ variant }),
-  toggleCalibration: () => set({ calibration: !get().calibration }),
 
   toggleHistory: () => set({ historyOpen: !get().historyOpen }),
   closeHistory: () => set({ historyOpen: false }),
+
+  setLogsOpen: (open) => set({ logsOpen: open }),
+  toggleLogs: () => set({ logsOpen: !get().logsOpen }),
 
   refreshSessions: async () => {
     const seq = ++sessionListSeq;
@@ -515,25 +577,14 @@ export const useStore = create<Store>((set, get) => ({
       }
       sessionListSeq++;
       get().upsertSession(created);
-      set({ selectedSession: created.id, historyOpen: false });
+      const tabs = get().openTabs.includes(created.id) ? get().openTabs : [...get().openTabs, created.id];
+      set({ selectedSession: created.id, openTabs: tabs, historyOpen: false, logsOpen: true });
       await get().loadMessages(created.id);
       return created.id;
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Could not create a session', 'err');
       return null;
     }
-  },
-
-  setDesks: (desks) => set({ desks }),
-  saveDesks: () => {
-    saveDeskAnchors(get().desks);
-    set({ calibration: false });
-    get().pushToast('Desk layout saved', 'ok');
-  },
-  resetDesks: () => {
-    resetDeskAnchors();
-    set({ desks: DEFAULT_DESKS.map((d) => ({ ...d })) });
-    get().pushToast('Desk layout reset', 'ok');
   },
 
   pushToast: (text, tone = 'ok') => {
@@ -547,7 +598,7 @@ export const useStore = create<Store>((set, get) => ({
 
   retryServer: async () => {
     try {
-      set({ ready: false, sessions: [], selectedSession: null, messages: {}, busySessions: {}, permissions: [] });
+      set({ ready: false, sessions: [], selectedSession: null, messages: {}, busySessions: {}, permissions: [], questions: [] });
       const office = await restartServer();
       get().syncOffice(office, true);
       if (office.status !== 'active') set({ ready: true });
@@ -666,6 +717,24 @@ function handleEvent(event: EventEnvelope<Record<string, unknown>>) {
     case 'permission.replied': {
       const id = (props.requestID as string) ?? (props.id as string) ?? ((props.permission as Record<string, unknown>)?.id as string);
       if (id) store.resolvePermission(id);
+      break;
+    }
+    case 'question.asked':
+    case 'question.v2.asked': {
+      const question = normalizeQuestion(props);
+      if (question) store.setQuestion(question);
+      break;
+    }
+    case 'question.replied':
+    case 'question.v2.replied': {
+      const id = (props.requestID as string) ?? (props.id as string) ?? ((props.question as Record<string, unknown>)?.id as string);
+      if (id) store.resolveQuestion(id);
+      break;
+    }
+    case 'question.rejected':
+    case 'question.v2.rejected': {
+      const id = (props.requestID as string) ?? (props.id as string) ?? ((props.question as Record<string, unknown>)?.id as string);
+      if (id) store.resolveQuestion(id);
       break;
     }
     case 'session.idle': {

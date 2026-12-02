@@ -10,13 +10,13 @@ export interface SpriteRect {
 /**
  * Pick the agent under a click.
  *
- * The previous test only used a small radius around the desk anchor (the
- * agent's feet), so clicks on the head/torso — the obvious visual target —
- * missed. We now hit-test the whole drawn sprite rectangle and pick the
- * frontmost (lowest on screen) when sprites overlap, with a small padded
- * fallback near the center for slightly-off clicks.
+ * A click must hit the whole drawn sprite rectangle, not just a small radius
+ * around the anchor (the agent's feet), so clicks on the head/torso — the
+ * obvious visual target — register too. We pick the frontmost (lowest on
+ * screen) sprite when rectangles overlap, with a small padded fallback near
+ * the center for slightly-off clicks.
  */
-export function pickDeskAt(
+export function pickSpriteAt(
   px: number,
   py: number,
   rects: readonly SpriteRect[],

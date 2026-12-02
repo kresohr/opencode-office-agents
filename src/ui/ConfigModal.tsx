@@ -17,7 +17,7 @@ const TABS: Array<{ kind: ConfigKind; label: string; file: string }> = [
 const VARIANTS = ['low', 'medium', 'high', 'max'];
 
 function clone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value ?? {})) as T;
+  return structuredClone(value ?? {}) as T;
 }
 
 export function ConfigModal({ onClose }: Props) {
@@ -199,12 +199,13 @@ export function ConfigModal({ onClose }: Props) {
         <span aria-hidden="true">◈</span>
         <span>SUBAGENT CONFIG</span>
         <span className="spacer" />
-        <button className="win-btn close" data-testid="config-close" onClick={onClose} aria-label="Close configuration">X</button>
+        <button type="button" className="win-btn close" data-testid="config-close" onClick={onClose} aria-label="Close configuration">X</button>
       </div>
 
       <div className="tabs" role="tablist" aria-label="Config files">
         {TABS.map((t) => (
           <button
+            type="button"
             key={t.kind}
             className="tab"
             data-testid={`config-tab-${t.kind}`}
@@ -218,6 +219,7 @@ export function ConfigModal({ onClose }: Props) {
         ))}
         <span style={{ flex: 1 }} />
         <button
+          type="button"
           className="tab"
           role="tab"
           aria-selected={editorTab === 'structured'}
@@ -226,6 +228,7 @@ export function ConfigModal({ onClose }: Props) {
           STRUCTURED
         </button>
         <button
+          type="button"
           className="tab"
           role="tab"
           aria-selected={editorTab === 'raw'}
@@ -362,12 +365,12 @@ export function ConfigModal({ onClose }: Props) {
       </div>
 
       <div className="row" style={{ padding: '10px 12px', borderTop: '2px solid #000', background: 'var(--slate-700)' }}>
-        <button className="btn btn-ghost" data-testid="config-reset" onClick={reset} aria-label="Reload config from disk">
+        <button type="button" className="btn btn-ghost" data-testid="config-reset" onClick={reset} aria-label="Reload config from disk">
           RESET
         </button>
         <span style={{ flex: 1 }} />
         <span className="field-note">Esc closes · saves write a backup</span>
-        <button className="btn btn-green" data-testid="config-save" onClick={() => void save()} disabled={saving} aria-label="Save config">
+        <button type="button" className="btn btn-green" data-testid="config-save" onClick={() => void save()} disabled={saving} aria-label="Save config">
           {saving ? 'SAVING…' : 'SAVE'}
         </button>
       </div>

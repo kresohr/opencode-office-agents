@@ -8,7 +8,6 @@ import type {
   HttpMethod,
   OfficeState,
   OpencodeSession,
-  PromptOptions,
   UsageProvider,
   UsageResult,
 } from '../shared/types';
@@ -22,6 +21,7 @@ export type {
   OpencodeSession,
   PermissionRequest,
   ProviderInfo,
+  QuestionRequest,
   ProvidersResponse,
   UsageProvider,
   UsageResult,
@@ -66,16 +66,6 @@ export async function listMessages(sessionID: string, limit?: number): Promise<C
   return apiGet<ChatMessage[]>(`/session/${encodeURIComponent(sessionID)}/message${qs}`);
 }
 
-/** POST /session/:id/prompt_async */
-export async function prompt(sessionID: string, text: string, opts: PromptOptions = {}): Promise<void> {
-  await request('POST', `/session/${encodeURIComponent(sessionID)}/prompt_async`, {
-    parts: [{ type: 'text', text }],
-    ...(opts.agent ? { agent: opts.agent } : {}),
-    ...(opts.model ? { model: opts.model } : {}),
-    ...(opts.variant ? { variant: opts.variant } : {}),
-    ...(opts.noReply ? { noReply: true } : {}),
-  });
-}
 
 export async function abortSession(sessionID: string): Promise<void> {
   await request('POST', `/session/${encodeURIComponent(sessionID)}/abort`);
@@ -93,6 +83,25 @@ export async function replyPermission(
   );
 }
 
+export async function replyQuestion(
+  sessionID: string,
+  requestID: string,
+  answers: string[][],
+): Promise<void> {
+  await request(
+    'POST',
+    `/session/${encodeURIComponent(sessionID)}/question/${encodeURIComponent(requestID)}/reply`,
+    { answers },
+  );
+}
+
+export async function rejectQuestion(sessionID: string, requestID: string): Promise<void> {
+  await request(
+    'POST',
+    `/session/${encodeURIComponent(sessionID)}/question/${encodeURIComponent(requestID)}/reject`,
+  );
+}
+
 export const pickWorkspace = (): Promise<string | null> => bridge().pickWorkspace();
 export const setWorkspace = (directory: string): Promise<OfficeState> => bridge().setWorkspace(directory);
 export const restartServer = (): Promise<OfficeState> => bridge().restartServer();
@@ -103,4 +112,3 @@ export const getUsage = (provider: UsageProvider): Promise<UsageResult> =>
 export const readConfig = (kind: ConfigKind): Promise<ConfigFileInfo> => bridge().readConfig(kind);
 export const writeConfig = (kind: ConfigKind, data: Record<string, unknown>): Promise<ConfigWriteResult> =>
   bridge().writeConfig(kind, data);
-export const revealPath = (path: string): Promise<void> => bridge().revealPath(path);

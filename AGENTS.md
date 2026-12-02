@@ -1,12 +1,13 @@
 # OpenCode Office OS — agent guide
 
-Retro 2D isometric office UI for OpenCode agents. Electron + React 19 + TypeScript + Vite.
+Retro single-room pixel-art robot office for OpenCode agents. Electron + React 19 + TypeScript + Vite.
 
 ## Build / verify
 
 ```bash
-npm run typecheck     # tsc --noEmit (+ npm run typecheck:tests)
-npm run build:web     # vite build (renderer only)
+npm run typecheck        # tsc --noEmit
+npm run typecheck:tests  # tsc -p tsconfig.test.json --noEmit
+npm run build:web     # vite build (renderer + main/preload bundles)
 npm run test:unit     # vitest run (jsdom + node environments)
 npm run test:e2e      # vite build + Playwright Electron suite (mock OpenCode server)
 npm run test          # unit + e2e
@@ -39,15 +40,15 @@ Instead use the pre-generated, model-safe previews (≤ 200 KB each):
 
 | Reference | Safe file |
 | --- | --- |
-| UI mockup (`preview.jpeg`) | `.preview/preview.jpg` |
-| Office scene (`office.jpeg`) | `.preview/office.jpg` |
-| Character sheet (`characters.jpeg`) | `.preview/characters.jpg` |
-| Sprite contact sheet | `.preview/sprites.jpg` |
+| UI mockup | `.preview/preview.jpg` |
+| Room plate | `.preview/room.jpg` |
+| Robot sprite sheet | `.preview/robot.jpg` / `.preview/sprites.jpg` |
 
 Regenerate them or downscale any new image with:
 
 ```bash
 npm run assets:preview   # scripts/optimize-assets.mjs -> .preview/*.jpg
+npm run sprites          # scripts/preprocess-sprites.mjs -> .preview/sprites.jpg
 ```
 
 If a request still fails with the body-size error: do not retry the same payload.
@@ -58,47 +59,52 @@ Compact/split the work, re-run `npm run assets:preview`, and only reference
 ## Layout
 
 ```
-electron/            main process + preload bridge (server lifecycle, SSE, config IO)
-src/shared/types.ts  IPC + OpenCode API contract (types only)
-src/lib/office.ts    renderer helpers over window.office
-src/data/desks.ts     calibrated 10 desk anchors (office-new-off-screens.webp space 2752x1536)
-src/data/animation.ts per-character seated frame sets + intervals
-src/data/chairs.json  calibrated chair + monitor boxes (seat alignment, monitor glow)
-src/lib/hit-test.ts   full-sprite click hit testing (agent -> session)
-src/lib/animation.ts  deterministic frame/crossfade/glow helpers
+electron/              main process + preload bridge (server lifecycle, SSE, config IO, usage)
+src/shared/types.ts    IPC + OpenCode API contract (types only)
+src/lib/office.ts      renderer helpers over window.office
+src/data/room.ts       room plate (2752x1536), orchestrator spots, 6 robot stands
+src/data/robots.ts     robot frame order + idle/working hold timings
+src/data/robots.json   generated frame metadata (size + foot anchor)
+src/lib/hit-test.ts    full-sprite click hit testing (robot -> session)
 src/ui/WorkspaceMenu.tsx  recent-workspaces dropdown (5 recents + Browse)
-public/assets/        office-new-off-screens.webp (plain plate), office-new-on-screens.webp (lit monitors), office-new-chill.webp (lounge plate; sofa characters baked in), fonts/
-public/sprites/       chroma-keyed seated sprites + manifest.json (only the ~15 sprites the renderer uses)
-assets-src/           large source art (.jpeg/.webp, git-ignored; regeneration inputs only)
-scripts/              asset + calibration tooling (verify-scene.mjs = pixel checks)
+public/assets/         office-room.webp (single room plate) + fonts/
+public/sprites/robots/ 8 chroma-keyed robot frames (robot-001.png … robot-008.png)
+public/sprites/icons/  small UI icons used by bubbles and toasts
+assets-src/            large source art + robots/ source frames (git-ignored; regeneration inputs only)
+scripts/               sprite/asset preprocessing + smoke tooling
 ```
 
 ## Agent rendering
 
-- Working agents: seated sprite drawn with its chair on the floor in front of the desk,
-  oriented to face its monitor (back may be to the camera). Monitor glass is lit by copying
-  the ON plate, clipped to each desk's `chairs.json` glass box; desks flagged `"lit": false`
-  (island monitors facing away) get no glow. Frame sets + native facings live in
-  `src/data/animation.ts`; desk 1 uses a back-view "typing" pose.
-- Idle agents: drawn from the `seating-characters` sprites (`public/sprites/seat-*.png`,
-  `src/data/seating.json`) onto the five sofa spots — NOT the old chill-plate crops.
-- The runtime plate is `office-new-off-screens.webp` (desk/monitor baked in, no chairs).
-- Hidden `[data-testid="agent-state"]` markers expose `data-state` / `data-frame` / `data-facing`.
+- The scene is one room plate (`public/assets/office-room.webp`, 2752x1536). There are
+  no desks, chairs or sofas to calibrate.
+- The root session is drawn as one of the two **baked-in humans** on the sofas
+  (`ORCHESTRATOR_SPOTS` in `src/data/room.ts`); the renderer picks male/female
+  deterministically from the root session id and anchors a bubble above the head.
+- Busy descendant sessions occupy the stationary **robot stands** (`ROBOT_SLOTS`).
+  The first four (`BASE_ROBOT_SLOTS`) are always visible; the last two appear only
+  while extra subagents are working.
+- Robot frames live in `public/sprites/robots/` with metadata in `robots.json`
+  (all frames share a 640x801 canvas, feet bottom-centre). Idle cycles the first
+  four frames; working cycles all eight; hold times are in `src/data/robots.ts`.
+- Clicking a robot opens its session terminal. Hidden `[data-testid="agent-state"]`
+  markers expose `data-state` / `data-frame` for tests.
 
 ## OpenCode bridge facts
 
 - `opencode serve --port <port>` is spawned by the main process with `cwd` = workspace.
-- Auth: Basic auth from `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD` env (already set).
+- Auth: Basic auth from `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD`; if no password is supplied the main process generates a per-launch secret and injects it into the managed server.
 - SSE stream: `GET /event`; renderer receives forwarded `{ type, properties }` envelopes.
 - `GET /config/providers` → models grouped by provider (`opencode-go`, `opencode`, others).
-- Workspace recents are persisted by the main process in `state.json` (`recentWorkspaces`,
-  max 5). `OFFICE_STATE_DIR` overrides the state directory (used by the E2E harness).
+- Workspace recents are persisted by the main process in `state.json` (`recents`, max 5). `OFFICE_STATE_DIR` overrides the state directory (used by the E2E harness).
 
 ## Open source / licensing
 
-- Code: MIT (`LICENSE`). Fonts: SIL OFL 1.1 (`public/assets/fonts/LICENSE.md`). Pixel art is
-  AI-generated with Google Gemini and is not MIT-licensed — see `NOTICE`.
-- Renderer hardening: `contextIsolation`, `sandbox: true`, a production CSP (injected by
-  `vite.config.ts`), and a React error boundary. Usage lookup reads local OpenCode creds only
-  to query the user's own quota (see README "Privacy").
-- Do not commit `assets-src/`, `.preview/`, `dist*/`, `test-results/`, or `*.tmp.mjs`.
+- Code: MIT (`LICENSE`). Fonts: SIL OFL 1.1 (`public/assets/fonts/LICENSE.md`). Pixel art
+  (room plate, robot frames, UI icons) is AI-generated with Google Gemini and is not
+  MIT-licensed — see `NOTICE`.
+- Renderer hardening: `contextIsolation`, `sandbox: true`, IPC sender checks, a CSP
+  enforced by the main process plus a build-time meta tag, and a React error boundary.
+  Usage lookup reads local OpenCode creds only to query the user's own quota (see README "Privacy").
+- Do not commit `assets-src/`, `.preview/`, `dist*/`, `release/`, `test-results/`, or `*.tmp.mjs`.
+  Do commit `.agents/` and `skills-lock.json`.

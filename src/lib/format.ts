@@ -1,5 +1,10 @@
-import type { ChatMessage, MessagePart, OpencodeSession } from '../shared/types';
-import type { DeskAnchor } from '../data/desks';
+import type {
+  AgentInfo,
+  ChatMessage,
+  MessagePart,
+  OpencodeSession,
+  ProvidersResponse,
+} from '../shared/types';
 
 export function firstLine(text: string | undefined | null, max = 48): string {
   if (!text) return '';
@@ -109,6 +114,25 @@ export function agentLabel(session: OpencodeSession | undefined | null): string 
     .join(' ');
 }
 
+/**
+ * Human-readable model name for a session. Prefers the agent's configured
+ * model, then the session's own model, then the current UI selection.
+ */
+export function resolveModelName(
+  session: OpencodeSession | undefined | null,
+  agents: AgentInfo[] | undefined,
+  providers: ProvidersResponse | null | undefined,
+  fallback: { providerID: string; modelID: string } | null | undefined,
+): string | null {
+  if (!session) return null;
+  const agentInfo = agents?.find((agent) => agent.name === session.agent);
+  const modelId = agentInfo?.model?.modelID ?? session.model?.id ?? fallback?.modelID ?? null;
+  const providerId =
+    agentInfo?.model?.providerID ?? session.model?.providerID ?? fallback?.providerID ?? null;
+  const provider = providers?.providers?.find((entry) => entry.id === providerId);
+  return modelId ? (provider?.models?.[modelId]?.name ?? modelId) : null;
+}
+
 /** Strip trailing path separators so workspace comparisons are stable. */
 export function normalizeWorkspacePath(path?: string | null): string {
   return (path ?? '').replace(/[/\\]+$/, '');
@@ -127,82 +151,6 @@ export function sessionInWorkspace(
   const dir = normalizeWorkspacePath(session.directory);
   if (!dir) return true;
   return dir === normalizeWorkspacePath(workspace);
-}
-
-export interface DeskAssignment {
-  deskId: number;
-  session: OpencodeSession;
-}
-
-export interface DeskMap {
-  byDesk: Record<number, OpencodeSession>;
-  deskForSession: Record<string, number>;
-}
-
-/**
- * Deterministic desk assignment.
- * Desk 1 hosts the newest root session (preferring the orchestrator agent);
- * its live subagent descendants fill desks 2..10 in creation order.
- *
- * `/session` returns sessions across every workspace, so we scope to the
- * active workspace first. We also stay within the newest root's tree: stale
- * sessions from earlier runs should not occupy desks.
- */
-export function projectDeskMap(sessions: OpencodeSession[], workspace?: string | null): DeskMap {
-  const byDesk: Record<number, OpencodeSession> = {};
-  const deskForSession: Record<string, number> = {};
-  const ws = normalizeWorkspacePath(workspace);
-
-  const live = sessions.filter(
-    (s) => !s.time?.archived && (!ws || sessionInWorkspace(s, ws)),
-  );
-  const byId = new Map(live.map((s) => [s.id, s]));
-
-  const roots = live.filter((s) => !s.parentID);
-  const orchestrator = roots
-    .filter((s) => s.agent === 'orchestrator')
-    .sort((a, b) => (b.time.created ?? 0) - (a.time.created ?? 0));
-  const newestRoot = orchestrator[0] ?? [...roots].sort((a, b) => (b.time.created ?? 0) - (a.time.created ?? 0))[0];
-
-  if (!newestRoot) return { byDesk, deskForSession };
-
-  byDesk[1] = newestRoot;
-  deskForSession[newestRoot.id] = 1;
-
-  // Collect the live descendants of the head session.
-  const tree = new Set<string>([newestRoot.id]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const s of live) {
-      if (s.parentID && tree.has(s.parentID) && !tree.has(s.id)) {
-        tree.add(s.id);
-        changed = true;
-      }
-    }
-  }
-
-  const children = live
-    .filter((s) => s.id !== newestRoot.id && tree.has(s.id))
-    .sort((a, b) => (a.time.created ?? 0) - (b.time.created ?? 0));
-
-  let desk = 2;
-  for (const child of children) {
-    if (desk > 10) break;
-    byDesk[desk] = child;
-    deskForSession[child.id] = desk;
-    desk++;
-  }
-
-  // If a child references a parent outside the returned page, keep it off desks.
-  void byId;
-  return { byDesk, deskForSession };
-}
-
-export function deskForSessionId(map: DeskMap, sessionId: string | null | undefined): DeskAnchor | undefined {
-  if (!sessionId) return undefined;
-  const id = map.deskForSession[sessionId];
-  return id ? { id, x: 0, y: 0, scale: 0.4 } : undefined;
 }
 
 export function relativeTime(ms?: number): string {

@@ -33,3 +33,12 @@ assets-src/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local secrets / credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx

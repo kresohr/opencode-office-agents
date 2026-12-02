@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildScene } from '../../src/lib/scene';
-import { DEFAULT_DESKS, OFFICE, ROOM_GAP } from '../../src/data/desks';
-import { SOFA_SPOTS } from '../../src/data/sofas';
+import { buildScene, sceneSessionIds } from '../../src/lib/scene';
+import { ORCHESTRATOR_SPOTS, ROBOT_SLOTS, orchestratorVariantFor } from '../../src/data/room';
 import type { OpencodeSession } from '../../src/shared/types';
 
 const session = (
@@ -20,213 +19,114 @@ const root = session('root', 1, { agent: 'orchestrator' });
 const child = session('child', 2, { parentID: 'root' });
 
 describe('buildScene', () => {
-  it('sits working agents at desk slots and puts idle agents on sofa spots', () => {
-    const scene = buildScene([root, child], null, { root: true });
-
-    expect(scene.workingCount).toBe(1);
-    expect(scene.rooms).toBe(1);
-
-    const working = scene.items.find((item) => item.session.id === 'root');
-    expect(working?.kind).toBe('desk');
-    expect(working?.working).toBe(true);
-    expect(working?.deskId).toBe(1);
-    expect(working?.x).toBe(DEFAULT_DESKS[0].x);
-    expect(working?.y).toBe(DEFAULT_DESKS[0].y);
-
-    const idle = scene.items.find((item) => item.session.id === 'child');
-    expect(idle?.kind).toBe('sofa');
-    expect(idle?.working).toBe(false);
-    expect(idle?.deskId).toBeUndefined();
-    expect(idle?.spotIndex).toBe(0);
-    // Sofa items are anchored at the spot's top-centre for bubbles and carry
-    // a room-local box for drawing / hit-testing.
-    expect(idle?.x).toBe(SOFA_SPOTS[0].x + Math.round(SOFA_SPOTS[0].w / 2));
-    expect(idle?.y).toBe(SOFA_SPOTS[0].y);
-    expect(idle?.box).toEqual({
-      x: SOFA_SPOTS[0].x,
-      y: SOFA_SPOTS[0].y,
-      w: SOFA_SPOTS[0].w,
-      h: SOFA_SPOTS[0].h,
+  it('always shows four stationary robots in the fixed floor slots', () => {
+    const scene = buildScene([], null, {});
+    expect(scene.orchestrator).toBeNull();
+    expect(scene.workingCount).toBe(0);
+    expect(scene.robots).toHaveLength(4);
+    scene.robots.forEach((robot, index) => {
+      expect(robot.id).toBe(`robot-${index + 1}`);
+      expect(robot.slot).toBe(index);
+      expect(robot.x).toBe(ROBOT_SLOTS[index].x);
+      expect(robot.y).toBe(ROBOT_SLOTS[index].y);
+      expect(robot.session).toBeUndefined();
+      expect(robot.working).toBe(false);
     });
   });
 
-  it('never assigns an idle agent to a desk', () => {
+  it('turns the root session into the male/female orchestrator on a sofa', () => {
     const scene = buildScene([root, child], null, {});
+    const variant = orchestratorVariantFor(root.id);
+    expect(scene.orchestrator?.session.id).toBe('root');
+    expect(scene.orchestrator?.variant).toBe(variant);
+    expect(scene.orchestrator?.x).toBe(ORCHESTRATOR_SPOTS[variant].x);
+    expect(scene.orchestrator?.y).toBe(ORCHESTRATOR_SPOTS[variant].y);
+    expect(scene.robots.every((robot) => !robot.working)).toBe(true);
+  });
+
+  it('assigns a busy child to a robot stand and exposes its role', () => {
+    const scene = buildScene([root, child], null, { child: true });
+    expect(scene.workingCount).toBe(1);
+    const worker = scene.robots[0];
+    expect(worker.id).toBe('robot-1');
+    expect(worker.session?.id).toBe('child');
+    expect(worker.role).toBe('fixer');
+    expect(worker.working).toBe(true);
+    expect(scene.robots.slice(1).every((robot) => !robot.working)).toBe(true);
+  });
+
+  it('ignores idle children (no name, robot keeps idling)', () => {
+    const scene = buildScene([root, child], null, {});
+    expect(scene.robots.every((robot) => !robot.working && !robot.session)).toBe(true);
     expect(scene.workingCount).toBe(0);
-    for (const item of scene.items) {
-      expect(item.kind).toBe('sofa');
-      expect(item.deskId).toBeUndefined();
-      expect(item.spotIndex).toBeGreaterThanOrEqual(0);
-      expect(item.spotIndex).toBeLessThan(SOFA_SPOTS.length);
-      expect(item.box).toBeTruthy();
-    }
-    expect(scene.items.map((item) => item.session.id).sort()).toEqual(['child', 'root']);
   });
 
-  it('adds rooms for more than ten working agents and offsets their desks', () => {
+  it('shows extra stands for >4 busy children and removes them when idle', () => {
     const sessions = [root];
-    const busy: Record<string, boolean> = { root: true };
-    for (let i = 0; i < 10; i++) {
+    const busy: Record<string, boolean> = {};
+    for (let i = 1; i <= 7; i++) {
       const id = `worker-${i}`;
-      sessions.push(session(id, 10 + i, { parentID: 'root' }));
+      sessions.push(session(id, 10 + i, { parentID: 'root', agent: i % 2 ? 'designer' : 'fixer' }));
       busy[id] = true;
     }
 
-    const scene = buildScene(sessions, null, busy);
-    expect(scene.workingCount).toBe(11);
-    expect(scene.rooms).toBe(2);
+    const six = buildScene(sessions, null, { ...busy, 'worker-7': false });
+    expect(six.workingCount).toBe(6);
+    expect(six.robots).toHaveLength(6);
+    expect(six.robots.map((robot) => robot.session?.id)).toEqual([
+      'worker-1',
+      'worker-2',
+      'worker-3',
+      'worker-4',
+      'worker-5',
+      'worker-6',
+    ]);
 
-    const secondRoom = scene.items.filter((item) => item.room === 1);
-    expect(secondRoom).toHaveLength(1);
-    expect(secondRoom[0].kind).toBe('desk');
-    expect(secondRoom[0].deskId).toBe(1);
-    expect(secondRoom[0].x).toBe(DEFAULT_DESKS[0].x + OFFICE.width + ROOM_GAP);
+    // A seventh busy session is capped at the six available stands.
+    const seven = buildScene(sessions, null, busy);
+    expect(seven.workingCount).toBe(6);
+    expect(seven.robots).toHaveLength(6);
+    expect(seven.robots.some((robot) => robot.session?.id === 'worker-7')).toBe(false);
+
+    // Dropping back to one busy session removes the two extra stands.
+    const drained = buildScene(sessions, null, { 'worker-1': true });
+    expect(drained.robots).toHaveLength(4);
+    expect(drained.robots.map((robot) => robot.session?.id)).toEqual([
+      'worker-1',
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 
-  it('caps six idle agents at five sofa seats and keeps a single room', () => {
-    const sessions = [root];
-    for (let i = 0; i < 5; i++) {
-      sessions.push(session(`idle-${i}`, 100 + i, { parentID: 'root' }));
-    }
-    const scene = buildScene(sessions, null, {});
-    expect(scene.workingCount).toBe(0);
-    expect(scene.rooms).toBe(1);
-    // Six idle agents, but only the five baked-in sofa seats exist; the
-    // overflow agent is not a scene item (so it also gets no bubble).
-    expect(scene.items).toHaveLength(SOFA_SPOTS.length);
-    for (const item of scene.items) {
-      expect(item.kind).toBe('sofa');
-      expect(item.room).toBe(0);
-      expect(item.spotIndex).toBeGreaterThanOrEqual(0);
-      expect(item.spotIndex).toBeLessThan(SOFA_SPOTS.length);
-      expect(item.deskId).toBeUndefined();
-    }
-    const spotIndexes = scene.items.map((item) => item.spotIndex);
-    expect(new Set(spotIndexes)).toEqual(new Set([0, 1, 2, 3, 4]));
+  it('roots the tree at the selected session instead of the newest root', () => {
+    const rootA = session('root-a', 100, { agent: 'orchestrator' });
+    const rootB = session('root-b', 200, { agent: 'orchestrator' });
+    const childB = session('child-b', 210, { parentID: 'root-b' });
+    const scene = buildScene([rootA, rootB, childB], null, { 'child-b': true }, 'child-b');
+    expect(scene.orchestrator?.session.id).toBe('root-b');
+    expect(scene.robots[0].session?.id).toBe('child-b');
   });
 
-  it('keeps idle agents in room 0 when a second working room opens', () => {
-    const sessions = [root];
-    const busy: Record<string, boolean> = { root: true };
-    // Ten worker children plus the working root = eleven at desks.
-    for (let i = 0; i < 10; i++) {
-      const id = `worker-${i}`;
-      sessions.push(session(id, 10 + i, { parentID: 'root' }));
-      busy[id] = true;
-    }
-    for (let i = 0; i < 3; i++) {
-      sessions.push(session(`idle-${i}`, 100 + i, { parentID: 'root' }));
-    }
-
-    const scene = buildScene(sessions, null, busy);
-    expect(scene.workingCount).toBe(11);
-    expect(scene.rooms).toBe(2);
-
-    const idleItems = scene.items.filter((item) => !item.working);
-    expect(idleItems).toHaveLength(3);
-    for (const item of idleItems) {
-      expect(item.kind).toBe('sofa');
-      expect(item.room).toBe(0);
-      expect(item.spotIndex).toBeLessThan(SOFA_SPOTS.length);
-      // No room offset: idle bubbles/boxes stay in the first room.
-      expect(item.x).toBe(
-        SOFA_SPOTS[item.spotIndex!].x + Math.round(SOFA_SPOTS[item.spotIndex!].w / 2),
-      );
-    }
+  it('prefers the orchestrator root over a newer non-orchestrator root', () => {
+    const newer = session('newer', 500, { agent: 'build' });
+    const scene = buildScene([root, newer], null, {});
+    expect(scene.orchestrator?.session.id).toBe('root');
   });
 
-  it('does not open a second room for exactly ten working agents', () => {
-    const sessions = [root];
-    const busy: Record<string, boolean> = { root: true };
-    for (let i = 0; i < 9; i++) {
-      const id = `worker-${i}`;
-      sessions.push(session(id, 10 + i, { parentID: 'root' }));
-      busy[id] = true;
-    }
-    const scene = buildScene(sessions, null, busy);
-    expect(scene.workingCount).toBe(10);
-    expect(scene.rooms).toBe(1);
-    expect(scene.items.every((item) => item.room === 0)).toBe(true);
+  it('exposes every on-screen session for message prefetch', () => {
+    const scene = buildScene([root, child], null, { child: true });
+    expect(sceneSessionIds(scene).sort()).toEqual(['child', 'root']);
+    const idle = buildScene([root, child], null, {});
+    expect(sceneSessionIds(idle)).toEqual(['root']);
   });
 
-  it('sorts items back-to-front by y', () => {
-    const scene = buildScene([root, child], null, { root: true });
-    for (let i = 1; i < scene.items.length; i++) {
-      expect(scene.items[i].y).toBeGreaterThanOrEqual(scene.items[i - 1].y);
-    }
-  });
-});
-
-/**
- * Working count -> room count is a pure ceiling over DESKS_PER_ROOM (ten).
- * These are the precise boundaries the pixel/e2e suites depend on.
- */
-describe('buildScene room thresholds', () => {
-  function sceneForWorkingCount(count: number) {
-    const sessions = [root];
-    const busy: Record<string, boolean> = { root: true };
-    for (let i = 1; i < count; i++) {
-      const id = `worker-${i}`;
-      sessions.push(session(id, 10 + i, { parentID: 'root' }));
-      busy[id] = true;
-    }
-    return buildScene(sessions, null, busy);
-  }
-
-  it.each([
-    [1, 1],
-    [9, 1],
-    [10, 1],
-    [11, 2],
-    [19, 2],
-    [20, 2],
-    [21, 3],
-  ])('%i working agents -> %i room(s)', (count, rooms) => {
-    const scene = sceneForWorkingCount(count);
-    expect(scene.workingCount).toBe(count);
-    expect(scene.rooms).toBe(rooms);
-  });
-
-  it('recomputes the room count when the busy set shrinks (collapse)', () => {
-    const sessions = [root];
-    const busy: Record<string, boolean> = { root: true };
-    for (let i = 0; i < 10; i++) {
-      const id = `worker-${i}`;
-      sessions.push(session(id, 10 + i, { parentID: 'root' }));
-      busy[id] = true;
-    }
-
-    expect(buildScene(sessions, null, busy).rooms).toBe(2);
-
-    // Same sessions, fewer busy flags: the scene is derived, so it collapses
-    // back to a single room with no stale room offset left behind.
-    const drained = buildScene(sessions, null, { root: true });
-    expect(drained.workingCount).toBe(1);
-    expect(drained.rooms).toBe(1);
-    const rootItem = drained.items.find((item) => item.session.id === 'root');
-    expect(rootItem?.room).toBe(0);
-    expect(rootItem?.x).toBe(DEFAULT_DESKS[0].x);
-    expect(drained.items.every((item) => item.room === 0)).toBe(true);
-  });
-
-  it('drops idle overflow past the five sofa seats (no sixth item)', () => {
-    const sessions = [root];
-    for (let i = 0; i < 5; i++) {
-      sessions.push(session(`idle-${i}`, 100 + i, { parentID: 'root' }));
-    }
-    const scene = buildScene(sessions, null, {});
-    expect(scene.workingCount).toBe(0);
-    expect(scene.rooms).toBe(1);
-    expect(scene.items).toHaveLength(SOFA_SPOTS.length);
-
-    // Idle order is tree order (root first, then created-ascending), so the
-    // newest idle session is the one left out — not an arbitrary victim.
-    const ids = new Set(scene.items.map((item) => item.session.id));
-    expect(ids.has('idle-4')).toBe(false);
-    expect(ids.has('idle-3')).toBe(true);
-    expect(ids.has('root')).toBe(true);
-    // Note: buildScene does not expose an overflow count today. The cap is
-    // observable only as "the extra session is not a scene item"; no overflow
-    // contract is asserted here (see the task report).
+  it('is deterministic for the same session id', () => {
+    const a = buildScene([root, child], null, { child: true });
+    const b = buildScene([root, child], null, { child: true });
+    expect(a.orchestrator?.variant).toBe(b.orchestrator?.variant);
+    expect(a.robots.map((robot) => [robot.id, robot.x, robot.y])).toEqual(
+      b.robots.map((robot) => [robot.id, robot.x, robot.y]),
+    );
   });
 });

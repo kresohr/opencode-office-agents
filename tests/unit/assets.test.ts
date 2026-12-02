@@ -10,10 +10,10 @@ describe('asset', () => {
   it('produces relative URLs for the packaged file:// base', () => {
     expect(asset('assets/office.webp', './')).toBe('./assets/office.webp');
     expect(asset('/assets/office.webp', './')).toBe('./assets/office.webp');
-    expect(asset('sprites/manifest.json', '.')).toBe('./sprites/manifest.json');
+    expect(asset('sprites/robots/robot-001.png', '.')).toBe('./sprites/robots/robot-001.png');
   });
 
   it('keeps nested paths and query strings intact', () => {
-    expect(asset('sprites/icon-r4-07.png?v=2', './')).toBe('./sprites/icon-r4-07.png?v=2');
+    expect(asset('sprites/icons/alert.png?v=2', './')).toBe('./sprites/icons/alert.png?v=2');
   });
 });

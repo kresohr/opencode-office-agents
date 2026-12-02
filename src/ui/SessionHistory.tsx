@@ -65,13 +65,13 @@ export function SessionHistory() {
   );
 
   const { current, past } = useMemo(() => {
-    const byUpdated = [...scoped].sort(
+    const byUpdated = scoped.toSorted(
       (a, b) => (b.time?.updated ?? b.time?.created ?? 0) - (a.time?.updated ?? a.time?.created ?? 0),
     );
-    // Match desk #1 in projectDeskMap: the newest root (created), preferring orchestrator.
-    const rootsByCreated = [...scoped]
+    // The newest root (preferring the orchestrator) defines the current tree.
+    const rootsByCreated = scoped
       .filter((s) => !s.parentID)
-      .sort((a, b) => (b.time?.created ?? 0) - (a.time?.created ?? 0));
+      .toSorted((a, b) => (b.time?.created ?? 0) - (a.time?.created ?? 0));
     const fallbackRoot =
       rootsByCreated.find((s) => s.agent === 'orchestrator') ?? rootsByCreated[0];
     const selected = selectedSession
@@ -84,7 +84,7 @@ export function SessionHistory() {
     const ids = descendantIds(anchor.id, byUpdated);
     const currentList = byUpdated
       .filter((s) => ids.has(s.id))
-      .sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0));
+      .toSorted((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0));
     const pastList = byUpdated.filter((s) => !ids.has(s.id));
     return { current: currentList, past: pastList };
   }, [scoped, selectedSession]);
@@ -172,38 +172,66 @@ export function SessionHistory() {
     const hint = usageHint(session);
     const when = relativeTime(session.time?.updated ?? session.time?.created);
     return (
-      <button
+      <div
         key={session.id}
-        ref={(el) => {
-          rowRefs.current[session.id] = el;
-        }}
-        type="button"
-        role="option"
-        aria-selected={isSelected}
-        data-testid="session-history-item"
-        data-session-id={session.id}
         className={`session-history-item${isSelected ? ' is-active' : ''}${idx === activeIdx ? ' is-hover' : ''}`}
-        onClick={() => activate(session.id)}
+        style={{ display: 'flex', alignItems: 'flex-start', gap: 6, overflow: 'hidden' }}
         onMouseEnter={() => setActiveIdx(idx)}
       >
-        <span className="session-history-dot" aria-hidden="true" />
-        <span className="session-history-main">
-          <span className="session-history-row1">
-            <span className="ellipsis session-history-name" title={session.title || agentLabel(session)}>
-              {session.title || agentLabel(session)}
+        <button
+          ref={(el) => {
+            rowRefs.current[session.id] = el;
+          }}
+          type="button"
+          role="option"
+          aria-selected={isSelected}
+          data-testid="session-history-item"
+          data-session-id={session.id}
+          style={{ flex: 1, minWidth: 0, textAlign: 'left', background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0 }}
+          onClick={() => activate(session.id)}
+        >
+          <span className="session-history-dot" aria-hidden="true" />
+          <span className="session-history-main" style={{ minWidth: 0 }}>
+            <span className="session-history-row1" style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+              <span className="ellipsis session-history-name" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={session.title || agentLabel(session)}>
+                {session.title || agentLabel(session)}
+              </span>
+              {session.parentID && <span className="session-history-sub">SUB</span>}
+              {isSelected && <span className="session-history-current">ACTIVE</span>}
+              <span
+                role="button"
+                tabIndex={0}
+                data-testid="session-open-in-tab"
+                data-session-id={session.id}
+                className="btn btn-ghost"
+                style={{ fontSize: 8, whiteSpace: 'nowrap', padding: '0 4px', marginLeft: 'auto', flexShrink: 0 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  closeHistory();
+                  openSession(session.id);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' && e.key !== ' ') return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeHistory();
+                  openSession(session.id);
+                }}
+                title="Open in new tab"
+              >
+                NEW TAB
+              </span>
             </span>
-            {session.parentID && <span className="session-history-sub">SUB</span>}
-            {isSelected && <span className="session-history-current">ACTIVE</span>}
-          </span>
-          <span className="session-history-row2">
-            <span className="ellipsis session-history-agent">{agentLabel(session)}</span>
-            <span className="session-history-meta">
-              {when}
-              {hint ? ` · ${hint}` : ''}
+            <span className="session-history-row2">
+              <span className="ellipsis session-history-agent">{agentLabel(session)}</span>
+              <span className="session-history-meta">
+                {when}
+                {hint ? ` · ${hint}` : ''}
+              </span>
             </span>
           </span>
-        </span>
-      </button>
+        </button>
+      </div>
     );
   };
 

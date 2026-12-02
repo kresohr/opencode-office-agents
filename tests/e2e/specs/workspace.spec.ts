@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { expect, test } from '../fixtures/fixtures';
 import { mockState, switchWorkspace } from '../fixtures/harness';
 import { openSession, waitForSessions } from '../fixtures/ui';
@@ -24,7 +22,7 @@ test('switching workspace clears stale sessions and prompts the new project', as
   await expect(page.getByTestId('topbar-status')).toContainText(/active/i);
   await expect(page.getByTestId('workspace-button')).toContainText(/ws-beta/);
 
-  // Desk bubbles and history are scoped to B.
+  // The orchestrator bubble and history are scoped to B.
   await expect(page.getByTestId('bubble').first()).toHaveAttribute('data-session-id', /^ses_beta_/);
   await waitForSessions(page);
   const panel = page.getByTestId('session-history-panel');
@@ -50,8 +48,8 @@ test('switching workspace clears stale sessions and prompts the new project', as
 
 test('prompting an empty workspace creates a session in that workspace', async ({ office }) => {
   const { page, setup } = office;
-  const empty = path.join(setup.root, 'ws-empty');
-  fs.mkdirSync(empty, { recursive: true });
+  // `extras[0]` already exists and is seeded in the recents allowlist.
+  const empty = setup.extras[0];
 
   await switchWorkspace(page, empty);
   await expect(page.getByTestId('topbar-status')).toContainText(/active/i);

@@ -4,11 +4,17 @@ import {
   firstLine,
   humanizeTool,
   newestPart,
-  projectDeskMap,
   relativeTime,
+  resolveModelName,
   summarizePart,
 } from '../../src/lib/format';
-import type { ChatMessage, MessagePart, OpencodeSession } from '../../src/shared/types';
+import type {
+  AgentInfo,
+  ChatMessage,
+  MessagePart,
+  OpencodeSession,
+  ProvidersResponse,
+} from '../../src/shared/types';
 
 const part = (p: Partial<MessagePart> & { type: string; id: string }): MessagePart => p as MessagePart;
 
@@ -134,71 +140,6 @@ describe('relativeTime', () => {
   });
 });
 
-describe('projectDeskMap', () => {
-  const ws = '/tmp/ws-a';
-  const mk = (id: string, over: Partial<OpencodeSession> = {}) =>
-    session({ id, directory: ws, time: { created: 1, updated: 1 }, ...over });
-
-  it('returns empty maps with no sessions', () => {
-    expect(projectDeskMap([], ws).byDesk).toEqual({});
-  });
-
-  it('seats the newest orchestrator root on desk 1', () => {
-    const sessions = [
-      mk('ses_old', { agent: 'orchestrator', time: { created: 100, updated: 100 } }),
-      mk('ses_new', { agent: 'orchestrator', time: { created: 200, updated: 200 } }),
-    ];
-    const map = projectDeskMap(sessions, ws);
-    expect(map.byDesk[1].id).toBe('ses_new');
-  });
-
-  it('fills desks 2+ with descendants in creation order and excludes other trees', () => {
-    const sessions = [
-      mk('ses_root', { agent: 'orchestrator', time: { created: 100, updated: 100 } }),
-      mk('ses_child_b', { parentID: 'ses_root', time: { created: 300, updated: 300 } }),
-      mk('ses_child_a', { parentID: 'ses_root', time: { created: 200, updated: 200 } }),
-      mk('ses_grand', { parentID: 'ses_child_b', time: { created: 400, updated: 400 } }),
-      mk('ses_other_root', { time: { created: 500, updated: 500 } }),
-    ];
-    const map = projectDeskMap(sessions, ws);
-    expect(map.byDesk[1].id).toBe('ses_root');
-    expect(map.byDesk[2].id).toBe('ses_child_a');
-    expect(map.byDesk[3].id).toBe('ses_child_b');
-    expect(map.byDesk[4].id).toBe('ses_grand');
-    expect(Object.values(map.byDesk).map((s) => s.id)).not.toContain('ses_other_root');
-  });
-
-  it('scopes sessions to the given workspace (including trailing slashes)', () => {
-    const sessions = [
-      mk('ses_a', { agent: 'orchestrator', time: { created: 100, updated: 100 } }),
-      mk('ses_b', { directory: '/tmp/ws-b', time: { created: 200, updated: 200 } }),
-    ];
-    const map = projectDeskMap(sessions, `${ws}/`);
-    expect(map.byDesk[1].id).toBe('ses_a');
-    expect(Object.values(map.byDesk).map((s) => s.id)).not.toContain('ses_b');
-  });
-
-  it('ignores archived sessions', () => {
-    const sessions = [
-      mk('ses_live', { agent: 'orchestrator', time: { created: 100, updated: 100 } }),
-      mk('ses_archived', { time: { created: 200, updated: 200, archived: 1 } }),
-    ];
-    const map = projectDeskMap(sessions, ws);
-    expect(map.byDesk[1].id).toBe('ses_live');
-    expect(Object.values(map.byDesk).map((s) => s.id)).not.toContain('ses_archived');
-  });
-
-  it('never seats more than 10 desks', () => {
-    const root = mk('ses_root', { agent: 'orchestrator', time: { created: 1, updated: 1 } });
-    const children = Array.from({ length: 15 }, (_, i) =>
-      mk(`ses_c${i}`, { parentID: 'ses_root', time: { created: 10 + i, updated: 10 + i } }),
-    );
-    const map = projectDeskMap([root, ...children], ws);
-    expect(Object.keys(map.byDesk)).toHaveLength(10);
-    expect(map.byDesk[10].id).toBe('ses_c8');
-  });
-});
-
 describe('normalizeWorkspacePath / sessionInWorkspace', () => {
   it('normalizes trailing slashes and backslashes', async () => {
     const { normalizeWorkspacePath } = await import('../../src/lib/format');
@@ -219,5 +160,40 @@ describe('normalizeWorkspacePath / sessionInWorkspace', () => {
     expect(sessionInWorkspace({ directory: '' }, '/a/b')).toBe(true);
     expect(sessionInWorkspace(null, '/a/b')).toBe(false);
     expect(sessionInWorkspace({ directory: '/a/b' }, undefined)).toBe(false);
+  });
+});
+
+describe('resolveModelName', () => {
+  const providers = {
+    providers: [
+      { id: 'p1', name: 'P1', models: { m1: { id: 'm1', name: 'Model One' } } },
+      { id: 'p2', name: 'P2', models: { m2: { id: 'm2', name: 'Model Two' } } },
+    ],
+    default: {},
+  } as ProvidersResponse;
+  const agents: AgentInfo[] = [
+    { name: 'fixer', mode: 'subagent', model: { providerID: 'p1', modelID: 'm1' } },
+  ];
+  const s = session({ id: 's', agent: 'fixer', model: { id: 'm2', providerID: 'p2' } });
+
+  it('prefers the agent-configured model', () => {
+    expect(resolveModelName(s, agents, providers, null)).toBe('Model One');
+  });
+
+  it('falls back to the session model', () => {
+    expect(resolveModelName(s, [], providers, null)).toBe('Model Two');
+  });
+
+  it('falls back to the UI model', () => {
+    expect(
+      resolveModelName({ ...s, model: undefined }, [], providers, {
+        providerID: 'p2',
+        modelID: 'm2',
+      }),
+    ).toBe('Model Two');
+  });
+
+  it('returns null when no model is known', () => {
+    expect(resolveModelName(undefined, agents, providers, null)).toBeNull();
   });
 });

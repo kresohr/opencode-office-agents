@@ -4,7 +4,7 @@
  * Path resolution and read/write semantics are identical to the previous
  * inline implementation: missing files report `exists: false`, invalid JSON /
  * non-object roots report an error with `exists: true`, writes create parent
- * directories, back up any existing file to `<path>.bak-<ISO>`, and always end
+ * directories, back up any existing file to `<path>.bak-<epoch-ms>`, and always end
  * the written file with a trailing newline.
  */
 import { existsSync } from 'node:fs';
@@ -100,7 +100,8 @@ export async function writeConfigFile(
 
     let backup: string | undefined;
     if (existsSync(filePath)) {
-      backup = `${filePath}.bak-${new Date().toISOString()}`;
+      // `Date.now()` keeps the suffix free of `:` so it is valid on Windows.
+      backup = `${filePath}.bak-${Date.now()}`;
       await fs.copyFile(filePath, backup);
     }
 

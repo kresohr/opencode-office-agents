@@ -9,6 +9,11 @@ const VARIANT_OPTIONS: Array<{ value: Variant; label: string }> = [
   { value: 'max', label: 'Max' },
 ];
 
+/** Hard cap for any single attachment (images included): 8 MiB. */
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+/** Total data-URL budget for all queued attachments (IPC body is capped at 12M chars). */
+const MAX_ATTACHMENT_DATA_CHARS = 11_000_000;
+
 interface FileHit {
   path: string;
   name?: string;
@@ -22,10 +27,15 @@ export function BottomConsole() {
   const variant = useStore((s) => s.variant);
   const autoApprove = useStore((s) => s.autoApprove);
   const office = useStore((s) => s.office);
+  const selectedSession = useStore((s) => s.selectedSession);
+  const sessions = useStore((s) => s.sessions);
+  const logsOpen = useStore((s) => s.logsOpen);
   const setMode = useStore((s) => s.setMode);
   const setModel = useStore((s) => s.setModel);
   const setVariant = useStore((s) => s.setVariant);
   const toggleAutoApprove = useStore((s) => s.toggleAutoApprove);
+  const toggleLogs = useStore((s) => s.toggleLogs);
+  const openSession = useStore((s) => s.openSession);
   const sendPrompt = useStore((s) => s.sendPrompt);
   const pushToast = useStore((s) => s.pushToast);
 
@@ -50,11 +60,27 @@ export function BottomConsole() {
     [agents],
   );
 
+  // The terminal can be opened even before a session is explicitly selected:
+  // fall back to the same root session used by the office.
+  const latestSessionId = useMemo(() => {
+    const roots = sessions.filter((s) => !s.parentID && !s.time?.archived);
+    const newest = roots.toSorted((a, b) => (b.time?.created ?? 0) - (a.time?.created ?? 0));
+    return (newest.find((s) => s.agent === 'orchestrator') ?? newest[0])?.id ?? null;
+  }, [sessions]);
+
+  const toggleTerminal = () => {
+    if (selectedSession) {
+      toggleLogs();
+      return;
+    }
+    if (latestSessionId) openSession(latestSessionId);
+  };
+
   const modelGroups = useMemo(() => {
     const list = providers?.providers ?? [];
     const priority = ['opencode-go', 'opencode'];
     const labelFor = (id: string) => (id === 'opencode-go' ? 'OpenCode Go' : id === 'opencode' ? 'OpenCode Zen' : id);
-    const sorted = [...list].sort((a, b) => {
+    const sorted = list.toSorted((a, b) => {
       const ai = priority.indexOf(a.id);
       const bi = priority.indexOf(b.id);
       return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
@@ -149,11 +175,51 @@ export function BottomConsole() {
     });
   };
 
+  const filesFromClipboard = (data: DataTransfer | null): File[] => {
+    if (!data) return [];
+    const items = Array.from(data.items ?? []);
+    if (items.length) {
+      const files = items
+        .filter((item) => item.kind === 'file')
+        .map((item) => item.getAsFile())
+        .filter((file): file is File => Boolean(file));
+      if (files.length) return files;
+    }
+    if (data.files?.length) return Array.from(data.files);
+    return [];
+  };
+
+  const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = filesFromClipboard(e.clipboardData);
+    if (!files.length) return;
+    e.preventDefault();
+    void addFiles(files);
+  };
+
+  const onDragOverFiles = (e: React.DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragging(true);
+  };
+
+  const onDragLeaveFiles = (e: React.DragEvent<HTMLElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+    setDragging(false);
+  };
+
+  const onDropFiles = (e: React.DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragging(false);
+    if (e.dataTransfer?.files?.length) void addFiles(e.dataTransfer.files);
+  };
+
   const addFiles = async (files: FileList | File[]) => {
     const accepted: Attachment[] = [];
+    let totalChars = attachments.reduce((sum, attachment) => sum + attachment.url.length, 0);
     for (const file of Array.from(files)) {
-      if (!file.type.startsWith('image/') && file.size > 512 * 1024) {
-        pushToast(`${file.name} is too large (max 512 KB)`, 'err');
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        pushToast(`${file.name} is too large (max 8 MB)`, 'err');
         continue;
       }
       try {
@@ -163,6 +229,11 @@ export function BottomConsole() {
           reader.onerror = () => reject(reader.error);
           reader.readAsDataURL(file);
         });
+        if (totalChars + url.length > MAX_ATTACHMENT_DATA_CHARS) {
+          pushToast('Attachments are too large in total (max 8 MB)', 'err');
+          continue;
+        }
+        totalChars += url.length;
         accepted.push({ filename: file.name, mime: file.type || 'application/octet-stream', url });
       } catch {
         pushToast(`Could not read ${file.name}`, 'err');
@@ -224,19 +295,9 @@ export function BottomConsole() {
   return (
     <footer
       className="console"
-      onDragOver={(e) => {
-        e.preventDefault();
-        setDragging(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-        setDragging(false);
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        setDragging(false);
-        if (e.dataTransfer.files?.length) void addFiles(e.dataTransfer.files);
-      }}
+      onDragOver={onDragOverFiles}
+      onDragLeave={onDragLeaveFiles}
+      onDrop={onDropFiles}
       style={dragging ? { outline: '3px dashed var(--amber)', outlineOffset: -6 } : undefined}
     >
       <div className="console-row">
@@ -274,6 +335,7 @@ export function BottomConsole() {
             }}
             style={{ maxWidth: 230 }}
             disabled={!serverActive}
+            title="Provider model for the next prompt"
           >
             {!model && <option value="">—</option>}
             {modelGroups.map((group) => (
@@ -308,6 +370,7 @@ export function BottomConsole() {
         </div>
 
         <button
+          type="button"
           className="checkbox"
           role="checkbox"
           data-testid="autoapprove"
@@ -326,12 +389,17 @@ export function BottomConsole() {
       </div>
 
       <div className="console-row" style={{ alignItems: 'flex-end' }}>
-        <div className="chat-input-wrap">
+        <div
+          className="chat-input-wrap"
+          onDragOver={onDragOverFiles}
+          onDrop={onDropFiles}
+        >
           {atOpen && (
             <div className="dropdown" data-testid="file-autocomplete" role="listbox" aria-label="File suggestions">
               {hits.length === 0 && <div className="dropdown-empty">No matching files</div>}
               {hits.map((hit, i) => (
                 <button
+                  type="button"
                   key={`${hit.path}-${i}`}
                   role="option"
                   aria-selected={i === hitIdx}
@@ -357,6 +425,9 @@ export function BottomConsole() {
             disabled={!serverActive}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={onKeyDown}
+            onPaste={onPaste}
+            onDragOver={onDragOverFiles}
+            onDrop={onDropFiles}
             onClick={(e) => detectAt(e.currentTarget.value, e.currentTarget.selectionStart)}
             onBlur={() => setTimeout(() => setAtOpen(false), 120)}
           />
@@ -373,6 +444,7 @@ export function BottomConsole() {
           }}
         />
         <button
+          type="button"
           className="icon-btn"
           data-testid="console-attach"
           aria-label="Attach files"
@@ -391,6 +463,7 @@ export function BottomConsole() {
           </svg>
         </button>
         <button
+          type="button"
           className="btn btn-green send-btn"
           data-testid="console-send"
           onClick={() => void submit()}
@@ -406,6 +479,21 @@ export function BottomConsole() {
           </span>
         )}
 
+        <button
+          type="button"
+          className="btn btn-ghost logs-toggle"
+          data-testid="terminal-toggle"
+          data-open={logsOpen ? 'true' : 'false'}
+          aria-pressed={logsOpen}
+          aria-expanded={logsOpen}
+          aria-label={logsOpen ? 'Collapse terminal' : 'Expand terminal'}
+          title={logsOpen ? 'Collapse terminal' : 'Expand terminal'}
+          onClick={toggleTerminal}
+          disabled={!selectedSession && !latestSessionId}
+        >
+          TERMINAL <span aria-hidden="true">{logsOpen ? '▾' : '▴'}</span>
+        </button>
+
         <SessionHistory />
       </div>
 
@@ -420,6 +508,7 @@ export function BottomConsole() {
               )}
               <span className="ellipsis" style={{ maxWidth: 100 }}>{a.filename}</span>
               <button
+                type="button"
                 className="x"
                 aria-label={`Remove ${a.filename}`}
                 onClick={() => setAttachments((prev) => prev.filter((_, idx) => idx !== i))}

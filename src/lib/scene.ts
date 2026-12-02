@@ -1,71 +1,83 @@
-import { DEFAULT_DESKS, OFFICE, ROOM_GAP } from '../data/desks';
-import { SOFA_SPOTS } from '../data/sofas';
 import type { OpencodeSession } from './office';
 import { normalizeWorkspacePath, sessionInWorkspace } from './format';
-
-export const DESKS_PER_ROOM = DEFAULT_DESKS.length;
-
-/** Rectangle in base-room (office plate) pixel space. */
-export interface SceneBox {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-export interface SceneItem {
-  session: OpencodeSession;
-  working: boolean;
-  /** `desk` = seated at a desk; `sofa` = lounging in a baked-in sofa spot. */
-  kind: 'desk' | 'sofa';
-  room: number;
-  deskId?: number;
-  spotIndex?: number;
-  /**
-   * Bubble anchor in scene space (room offset applied). For desks this is the
-   * seat base; for sofas it is the top-centre of the sofa crop.
-   */
-  x: number;
-  y: number;
-  /** Draw/hit rectangle in room-local plate space (sofa only). */
-  box?: SceneBox;
-}
-
-export interface Scene {
-  items: SceneItem[];
-  rooms: number;
-  workingCount: number;
-  /**
-   * Idle agents that could not fit the five sofa seats. They are intentionally
-   * left out of the scene (no sprite, no bubble) but surfaced so the HUD can
-   * show a "N waiting" badge instead of dropping them silently.
-   */
-  idleHidden: number;
-}
+import {
+  BASE_ROBOT_SLOTS,
+  ORCHESTRATOR_SPOTS,
+  ROBOT_SLOTS,
+  orchestratorVariantFor,
+  type OrchestratorVariant,
+} from '../data/room';
 
 export type BusySessions = Record<string, boolean>;
 
-function liveTree(sessions: OpencodeSession[], workspace?: string | null): OpencodeSession[] {
+/** The orchestrator is one of the two humans baked into the room plate. */
+export interface OrchestratorItem {
+  session: OpencodeSession;
+  variant: OrchestratorVariant;
+  /** Bubble anchor above the chosen human's head, in plate space. */
+  x: number;
+  y: number;
+}
+
+/** One of the four stationary robot stands. */
+export interface RobotItem {
+  id: string;
+  /** 0-based stand index. */
+  slot: number;
+  session?: OpencodeSession;
+  role: string;
+  working: boolean;
+  /** Fixed stand position in plate space. */
+  x: number;
+  y: number;
+}
+
+export interface Scene {
+  orchestrator: OrchestratorItem | null;
+  robots: RobotItem[];
+  workingCount: number;
+}
+
+/**
+ * The live tree for the active workspace: the selected root (or the newest
+ * orchestrator root) plus every live descendant.
+ */
+function liveTree(
+  sessions: OpencodeSession[],
+  workspace?: string | null,
+  activeSessionId?: string | null,
+): OpencodeSession[] {
   const ws = normalizeWorkspacePath(workspace);
   const live = sessions.filter(
-    (s) => !s.time?.archived && (!ws || sessionInWorkspace(s, ws)),
+    (session) => !session.time?.archived && (!ws || sessionInWorkspace(session, ws)),
   );
-  const roots = live.filter((s) => !s.parentID);
-  const orchestrators = roots
-    .filter((s) => s.agent === 'orchestrator')
-    .sort((a, b) => (b.time.created ?? 0) - (a.time.created ?? 0));
-  const root =
-    orchestrators[0] ??
-    [...roots].sort((a, b) => (b.time.created ?? 0) - (a.time.created ?? 0))[0];
+  const roots = live.filter((session) => !session.parentID);
+
+  let root: OpencodeSession | undefined;
+  if (activeSessionId) {
+    let current = live.find((session) => session.id === activeSessionId);
+    while (current?.parentID) {
+      current = live.find((session) => session.id === current!.parentID);
+    }
+    if (current && !current.parentID) root = current;
+  }
+  if (!root) {
+    const orchestrators = roots
+      .filter((session) => session.agent === 'orchestrator')
+      .toSorted((a, b) => (b.time.created ?? 0) - (a.time.created ?? 0));
+    root =
+      orchestrators[0] ??
+      roots.toSorted((a, b) => (b.time.created ?? 0) - (a.time.created ?? 0))[0];
+  }
   if (!root) return [];
 
   const tree = new Set<string>([root.id]);
   let changed = true;
   while (changed) {
     changed = false;
-    for (const s of live) {
-      if (s.parentID && tree.has(s.parentID) && !tree.has(s.id)) {
-        tree.add(s.id);
+    for (const session of live) {
+      if (session.parentID && tree.has(session.parentID) && !tree.has(session.id)) {
+        tree.add(session.id);
         changed = true;
       }
     }
@@ -74,87 +86,78 @@ function liveTree(sessions: OpencodeSession[], workspace?: string | null): Openc
   return [
     root,
     ...live
-      .filter((s) => s.id !== root.id && tree.has(s.id))
-      .sort((a, b) => (a.time.created ?? 0) - (b.time.created ?? 0)),
+      .filter((session) => session.id !== root.id && tree.has(session.id))
+      .toSorted((a, b) => (a.time.created ?? 0) - (b.time.created ?? 0)),
   ];
 }
 
+function idleRobots(): RobotItem[] {
+  return ROBOT_SLOTS.slice(0, BASE_ROBOT_SLOTS).map((slot, index) => ({
+    id: `robot-${index + 1}`,
+    slot: index,
+    role: 'robot',
+    working: false,
+    x: slot.x,
+    y: slot.y,
+  }));
+}
+
 /**
- * Map the live agent tree into a physical scene.
- *
- * Working agents occupy desk slots across however many rooms are needed. Idle
- * agents never block a desk: they lounge in the baked-in sofa spots, so their
- * desk keeps a powered-off monitor and no standing sprite is ever drawn.
+ * Build the single-room scene:
+ * - the root session becomes the orchestrator (male or female human on a sofa),
+ * - four stationary robots always stand in the middle of the room,
+ * - up to six busy subagent sessions take over the stands (name above the
+ *   robot, click opens that terminal); idle stands keep animating without a
+ *   name.
  */
 export function buildScene(
   sessions: OpencodeSession[],
   workspace: string | null | undefined,
   busySessions: BusySessions,
+  activeSessionId?: string | null,
 ): Scene {
-  const tree = liveTree(sessions, workspace);
-  if (tree.length === 0) return { items: [], rooms: 1, workingCount: 0, idleHidden: 0 };
+  const tree = liveTree(sessions, workspace, activeSessionId);
+  if (tree.length === 0) {
+    return { orchestrator: null, robots: idleRobots(), workingCount: 0 };
+  }
 
-  const working = tree
-    .filter((s) => Boolean(busySessions[s.id]))
-    .sort((a, b) => {
-      if (!a.parentID && b.parentID) return -1;
-      if (a.parentID && !b.parentID) return 1;
-      return (a.time.created ?? 0) - (b.time.created ?? 0);
-    });
-  const idle = tree.filter((s) => !busySessions[s.id]);
+  const root = tree[0];
+  const variant = orchestratorVariantFor(root.id);
+  const spot = ORCHESTRATOR_SPOTS[variant];
+  const orchestrator: OrchestratorItem = {
+    session: root,
+    variant,
+    x: spot.x,
+    y: spot.y,
+  };
 
-  // Only working agents add rooms: one room per ten desks, and a second room
-  // appears only once the first ten desks are full. Idle agents never open a
-  // room of their own; extra idle sessions past the five sofa seats are simply
-  // left out of the scene (and therefore have no bubble) rather than being
-  // placed in an empty overflow room.
-  const rooms = Math.max(1, Math.ceil(working.length / DESKS_PER_ROOM));
+  const busy = tree
+    .slice(1)
+    .filter((session) => Boolean(busySessions[session.id]))
+    .slice(0, ROBOT_SLOTS.length);
 
-  const items: SceneItem[] = [];
-
-  working.forEach((session, index) => {
-    const room = Math.floor(index / DESKS_PER_ROOM);
-    const slot = index % DESKS_PER_ROOM;
-    const desk = DEFAULT_DESKS[slot];
-    items.push({
+  const robots: RobotItem[] = ROBOT_SLOTS.map((slot, index) => {
+    const session = busy[index];
+    return {
+      id: `robot-${index + 1}`,
+      slot: index,
       session,
-      working: true,
-      kind: 'desk',
-      room,
-      deskId: desk.id,
-      x: desk.x + room * (OFFICE.width + ROOM_GAP),
-      y: desk.y,
-    });
-  });
+      role: session?.agent || 'agent',
+      working: Boolean(session),
+      x: slot.x,
+      y: slot.y,
+    };
+  }).filter((robot, index) => index < BASE_ROBOT_SLOTS || Boolean(robot.session));
 
-  // Idle agents always lounge in room 0, capped to the baked-in sofa seats.
-  idle.slice(0, SOFA_SPOTS.length).forEach((session, spotIndex) => {
-    const spot = SOFA_SPOTS[spotIndex];
-    const topCenterX = spot.x + Math.round(spot.w / 2);
-    items.push({
-      session,
-      working: false,
-      kind: 'sofa',
-      room: 0,
-      spotIndex,
-      x: topCenterX,
-      y: spot.y,
-      box: { x: spot.x, y: spot.y, w: spot.w, h: spot.h },
-    });
-  });
-
-  items.sort((a, b) => a.y - b.y);
-  const idleHidden = Math.max(0, idle.length - SOFA_SPOTS.length);
-  return { items, rooms, workingCount: working.length, idleHidden };
+  return { orchestrator, robots, workingCount: busy.length };
 }
 
-/** True when the desk slot has a working agent in that room. */
-export function deskIsWorking(
-  scene: Scene,
-  deskId: number,
-  room: number,
-): boolean {
-  return scene.items.some(
-    (item) => item.kind === 'desk' && item.deskId === deskId && item.room === room,
-  );
+/** Every session currently represented on screen (for message prefetch). */
+export function sceneSessionIds(scene: Scene): string[] {
+  const ids: string[] = [];
+  if (scene.orchestrator) ids.push(scene.orchestrator.session.id);
+  for (const robot of scene.robots) {
+    if (robot.session) ids.push(robot.session.id);
+  }
+  return ids;
 }

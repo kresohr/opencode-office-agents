@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { BottomConsole } from '../../../src/ui/BottomConsole';
 import { useStore } from '../../../src/state/store';
@@ -22,7 +22,6 @@ vi.mock('../../../src/lib/office', () => ({
   setWorkspace: vi.fn(),
   readConfig: vi.fn(),
   writeConfig: vi.fn(),
-  revealPath: vi.fn(),
 }));
 
 import * as office from '../../../src/lib/office';
@@ -65,6 +64,7 @@ beforeEach(() => {
     mode: '',
     model: null,
     variant: 'high',
+    logsOpen: false,
     toast: null,
   });
 });
@@ -101,6 +101,39 @@ describe('BottomConsole', () => {
     expect(useStore.getState().mode).toBe('build');
     expect(useStore.getState().model).toEqual({ providerID: 'opencode', modelID: 'zen-a' });
     expect(useStore.getState().variant).toBe('max');
+  });
+
+  it('allows the model to change while orchestrator mode is active', async () => {
+    const user = userEvent.setup();
+    render(<BottomConsole />);
+    await waitFor(() => expect(screen.getByTestId('mode-select')).toHaveValue('orchestrator'));
+
+    expect(screen.getByTestId('model-select')).not.toBeDisabled();
+    await user.selectOptions(screen.getByTestId('model-select'), 'opencode/zen-a');
+    expect(useStore.getState().model).toEqual({ providerID: 'opencode', modelID: 'zen-a' });
+  });
+
+  it('toggles the docked terminal logs', async () => {
+    useStore.setState({ selectedSession: 'ses_1', logsOpen: false });
+    const user = userEvent.setup();
+    render(<BottomConsole />);
+
+    const toggle = screen.getByTestId('terminal-toggle');
+    expect(toggle).not.toBeDisabled();
+    await user.click(toggle);
+    expect(useStore.getState().logsOpen).toBe(true);
+  });
+
+  it('opens the newest session terminal when none is selected', async () => {
+    useStore.setState({ selectedSession: null, logsOpen: false });
+    const user = userEvent.setup();
+    render(<BottomConsole />);
+
+    const toggle = screen.getByTestId('terminal-toggle');
+    expect(toggle).not.toBeDisabled();
+    await user.click(toggle);
+    expect(useStore.getState().selectedSession).toBe('ses_1');
+    expect(useStore.getState().logsOpen).toBe(true);
   });
 
   it('sends a prompt and clears the composer', async () => {
@@ -183,6 +216,45 @@ describe('BottomConsole', () => {
     expect(await screen.findByText('note.txt')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /remove note\.txt/i }));
     expect(screen.queryByText('note.txt')).not.toBeInTheDocument();
+  });
+
+  it('adds an attachment when an image is pasted', async () => {
+    render(<BottomConsole />);
+    const input = screen.getByTestId('console-input');
+    const file = new File(['img'], 'pasted.png', { type: 'image/png' });
+    const clipboardData = {
+      items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }],
+      files: [file],
+    };
+
+    const notPrevented = fireEvent.paste(input, { clipboardData });
+
+    expect(notPrevented).toBe(false);
+    expect(await screen.findByText('pasted.png')).toBeInTheDocument();
+  });
+
+  it('adds an attachment when an image is dropped on the input', async () => {
+    render(<BottomConsole />);
+    const input = screen.getByTestId('console-input');
+    const file = new File(['img'], 'dropped.png', { type: 'image/png' });
+
+    fireEvent.drop(input, { dataTransfer: { files: [file] } });
+
+    expect(await screen.findByText('dropped.png')).toBeInTheDocument();
+  });
+
+  it('does not intercept plain text paste', () => {
+    render(<BottomConsole />);
+    const input = screen.getByTestId('console-input');
+    const clipboardData = {
+      items: [{ kind: 'string', type: 'text/plain', getAsFile: () => null }],
+      files: [],
+    };
+
+    const notPrevented = fireEvent.paste(input, { clipboardData });
+
+    expect(notPrevented).toBe(true);
+    expect(screen.queryByLabelText('Attachments')).not.toBeInTheDocument();
   });
 
   it('renders the session history button in the console', () => {

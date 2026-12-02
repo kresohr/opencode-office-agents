@@ -48,13 +48,21 @@ if (!fs.existsSync(path.join(root, 'dist-electron'))) {
   process.exit(2);
 }
 
+const smokePassword =
+  process.env.OPENCODE_SERVER_PASSWORD || 'office-smoke-secret';
+
 const serversBefore = new Set(
   psList().filter((p) => /opencode\s+serve/.test(p.command)).map((p) => p.pid),
 );
 
 const child = spawn(electronBin, ['.'], {
   cwd: root,
-  env: { ...process.env, OFFICE_WORKSPACE: root, ELECTRON_ENABLE_LOGGING: '1' },
+  env: {
+    ...process.env,
+    OFFICE_WORKSPACE: root,
+    OPENCODE_SERVER_PASSWORD: smokePassword,
+    ELECTRON_ENABLE_LOGGING: '1',
+  },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 
@@ -99,7 +107,7 @@ else bad('managed opencode serve spawned', 'no child process detected');
 
 if (serverPort) {
   const user = process.env.OPENCODE_SERVER_USERNAME || 'opencode';
-  const pass = process.env.OPENCODE_SERVER_PASSWORD || '';
+  const pass = smokePassword;
   const headers = pass ? { Authorization: 'Basic ' + Buffer.from(`${user}:${pass}`).toString('base64') } : {};
   let healthBody = null;
   let healthStatus = 0;

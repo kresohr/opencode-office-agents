@@ -91,12 +91,12 @@ test('terminal close returns to the office', async ({ office }) => {
   await expect(page.getByTestId('terminal')).toHaveCount(0);
 });
 
-test('auto-scroll toggle and follow-up input are available', async ({ office }) => {
+test('auto-scroll toggle and the unified console input are available', async ({ office }) => {
   const { page } = office;
   await openAlphaSession(page);
 
   await expect(page.getByTestId('terminal-autoscroll')).toBeVisible();
-  await expect(page.getByTestId('terminal-input')).toBeVisible();
+  await expect(page.getByTestId('console-input')).toBeVisible();
   await page.getByTestId('terminal-autoscroll').click();
 });
 

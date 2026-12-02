@@ -50,8 +50,6 @@ const api: OfficeBridge = {
 
   writeConfig: (kind: ConfigKind, data: Record<string, unknown>): Promise<ConfigWriteResult> =>
     ipcRenderer.invoke('office:write-config', kind, data),
-
-  revealPath: (path: string): Promise<void> => ipcRenderer.invoke('office:reveal-path', path),
 };
 
 contextBridge.exposeInMainWorld('office', api);

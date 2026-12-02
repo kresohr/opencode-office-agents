@@ -54,8 +54,8 @@ export default defineConfig({
           "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; " +
           "media-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none';";
         return html.replace(
-          '</head>',
-          `  <meta http-equiv="Content-Security-Policy" content="${csp}" />\n  </head>`,
+          /<head(\s[^>]*)?>/i,
+          (match) => `${match}\n    <meta http-equiv="Content-Security-Policy" content="${csp}" />`,
         );
       },
     },

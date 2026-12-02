@@ -1,8 +1,8 @@
 {
   "name": "opencode-office-os",
   "productName": "OpenCode Office OS",
-  "version": "0.1.0",
-  "description": "Retro 2D isometric office UI for OpenCode agents (Electron + React).",
+  "version": "1.0.0",
+  "description": "Retro single-room robot office UI for OpenCode agents (Electron + React).",
   "private": true,
   "type": "module",
   "main": "dist-electron/main.js",
@@ -19,11 +19,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/your-org/opencode-office-os.git"
+    "url": "https://github.com/kresohr/opencode-office-agents.git"
   },
-  "homepage": "https://github.com/your-org/opencode-office-os#readme",
+  "homepage": "https://github.com/kresohr/opencode-office-agents#readme",
   "bugs": {
-    "url": "https://github.com/your-org/opencode-office-os/issues"
+    "url": "https://github.com/kresohr/opencode-office-agents/issues"
   },
   "engines": {
     "node": ">=22"
@@ -45,12 +45,23 @@
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
     "test:e2e": "npm run build:web && playwright test",
-    "test:e2e:ui": "npm run build:web && playwright test --ui",
-    "verify:visual": "node scripts/verify-scene.mjs"
+    "test:e2e:ui": "npm run build:web && playwright test --ui"
   },
   "build": {
     "appId": "ai.opencode.office",
     "productName": "OpenCode Office OS",
+    "asar": true,
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "loadBrowserProcessSpecificV8Snapshot": false,
+      "grantFileProtocolExtraPrivileges": true,
+      "resetAdHocDarwinSignature": true
+    },
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -68,7 +79,8 @@
       "target": [
         "dmg",
         "zip"
-      ]
+      ],
+      "artifactName": "${name}-${version}-${arch}.${ext}"
     },
     "win": {
       "icon": "build/icon.png",

@@ -134,6 +134,19 @@ describe('writeConfigFile', () => {
     expect(await listBackups(filePath)).toEqual([]);
   });
 
+  it('uses a Windows-safe backup filename suffix', async () => {
+    const filePath = path.join(tempDir, 'config.json');
+    await fs.writeFile(filePath, '{"original":true}\n', 'utf8');
+
+    const result = await writeConfigFile(filePath, { updated: true });
+    expect(result.ok).toBe(true);
+    expect(result.backup).toContain(`${filePath}.bak-`);
+
+    const backupName = path.basename(result.backup as string);
+    expect(backupName).not.toContain(':');
+    expect(backupName).toMatch(/\.bak-\d+$/);
+  });
+
   it('rejects non-object data without throwing or writing', async () => {
     const filePath = path.join(tempDir, 'config.json');
 

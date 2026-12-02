@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SessionTerminal } from '../../../src/ui/SessionTerminal';
 import { useStore } from '../../../src/state/store';
@@ -22,7 +22,6 @@ vi.mock('../../../src/lib/office', () => ({
   setWorkspace: vi.fn(),
   readConfig: vi.fn(),
   writeConfig: vi.fn(),
-  revealPath: vi.fn(),
 }));
 
 import * as office from '../../../src/lib/office';
@@ -61,12 +60,14 @@ beforeEach(() => {
   vi.mocked(office.listMessages).mockReset();
   vi.mocked(office.listMessages).mockResolvedValue([]);
   vi.mocked(office.abortSession).mockResolvedValue(undefined);
+  window.localStorage.clear();
   useStore.setState({
     office: { status: 'active', serverUrl: 'http://x', workspace: '/ws', port: 1 },
     sessions: [session],
     selectedSession: 'ses_1',
     messages: { ses_1: messages },
     permissions: [],
+    logsOpen: true,
     toast: null,
   });
 });
@@ -78,6 +79,36 @@ describe('SessionTerminal', () => {
     expect(screen.getByText('Streamed output')).toBeInTheDocument();
     expect(screen.getByText(/\$ bash \[completed\] Ran tests/)).toBeInTheDocument();
     expect(screen.getByText('ok')).toBeInTheDocument();
+  });
+
+  it('uses a 16px default transcript font size', () => {
+    render(<SessionTerminal />);
+    expect(screen.getByRole('log')).toHaveStyle({ fontSize: '16px' });
+  });
+
+  it('persists transcript font size changes and restores them on remount', async () => {
+    const user = userEvent.setup();
+    const first = render(<SessionTerminal />);
+    expect(screen.getByRole('log')).toHaveStyle({ fontSize: '16px' });
+
+    await user.click(screen.getByTestId('terminal-font-inc'));
+    expect(screen.getByRole('log')).toHaveStyle({ fontSize: '17px' });
+    expect(window.localStorage.getItem('opencode-office.terminal.fontSize')).toBe('17');
+
+    first.unmount();
+    render(<SessionTerminal />);
+    expect(screen.getByRole('log')).toHaveStyle({ fontSize: '17px' });
+  });
+
+  it('validates stored transcript font sizes', () => {
+    window.localStorage.setItem('opencode-office.terminal.fontSize', 'not-a-number');
+    const first = render(<SessionTerminal />);
+    expect(screen.getByRole('log')).toHaveStyle({ fontSize: '16px' });
+    first.unmount();
+
+    window.localStorage.setItem('opencode-office.terminal.fontSize', '99');
+    render(<SessionTerminal />);
+    expect(screen.getByRole('log')).toHaveStyle({ fontSize: '24px' });
   });
 
   it('closes on the X button', async () => {
@@ -101,17 +132,12 @@ describe('SessionTerminal', () => {
     await waitFor(() => expect(office.abortSession).toHaveBeenCalledWith('ses_1'));
   });
 
-  it('sends a follow-up prompt from the terminal input', async () => {
+  it('collapses the docked logs', async () => {
     const user = userEvent.setup();
-    const sendPrompt = vi.fn().mockResolvedValue(undefined);
-    useStore.setState({ sendPrompt });
-
     render(<SessionTerminal />);
-    await user.type(screen.getByLabelText(/follow-up instruction/i), 'continue');
-    await user.click(screen.getByRole('button', { name: /send follow-up/i }));
 
-    await waitFor(() => expect(sendPrompt).toHaveBeenCalledWith('continue', []));
-    expect(screen.getByLabelText(/follow-up instruction/i)).toHaveValue('');
+    await user.click(screen.getByRole('button', { name: /collapse terminal/i }));
+    expect(useStore.getState().logsOpen).toBe(false);
   });
 
   it('toggles auto-scroll', async () => {
@@ -121,6 +147,58 @@ describe('SessionTerminal', () => {
     expect(toggle).toHaveAttribute('aria-pressed', 'true');
     await user.click(toggle);
     expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('maximizes and restores the terminal', async () => {
+    const user = userEvent.setup();
+    render(<SessionTerminal />);
+    const button = screen.getByTestId('terminal-maximize');
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('terminal-resize')).toBeInTheDocument();
+
+    await user.click(button);
+    expect(screen.getByTestId('terminal')).toHaveClass('is-maximized');
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    expect(button).toHaveAccessibleName(/restore terminal/i);
+    expect(screen.queryByTestId('terminal-resize')).not.toBeInTheDocument();
+
+    await user.click(button);
+    expect(screen.getByTestId('terminal')).not.toHaveClass('is-maximized');
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('terminal-resize')).toBeInTheDocument();
+  });
+
+  it('resizes the terminal from the keyboard handle', async () => {
+    const user = userEvent.setup();
+    render(<SessionTerminal />);
+    const handle = screen.getByTestId('terminal-resize');
+    expect(handle).toHaveAttribute('role', 'separator');
+    expect(handle).toHaveAttribute('aria-orientation', 'horizontal');
+
+    handle.focus();
+    await user.keyboard('{ArrowUp}');
+    expect(screen.getByTestId('terminal')).toHaveStyle({ height: '204px' });
+  });
+
+  it('drops maximized state when collapsed', async () => {
+    const user = userEvent.setup();
+    render(<SessionTerminal />);
+    await user.click(screen.getByTestId('terminal-maximize'));
+    expect(screen.getByTestId('terminal')).toHaveClass('is-maximized');
+
+    await user.click(screen.getByRole('button', { name: /collapse terminal/i }));
+    expect(useStore.getState().logsOpen).toBe(false);
+
+    await act(async () => {
+      useStore.setState({ logsOpen: true });
+    });
+    expect(screen.getByTestId('terminal')).not.toHaveClass('is-maximized');
+  });
+
+  it('renders nothing while collapsed', () => {
+    useStore.setState({ logsOpen: false });
+    const { container } = render(<SessionTerminal />);
+    expect(container).toBeEmptyDOMElement();
   });
 
   it('renders nothing without a selected session', () => {

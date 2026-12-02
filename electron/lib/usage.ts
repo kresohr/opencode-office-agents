@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { UsageProvider, UsageResult } from '../../src/shared/types';
+import { sanitizeDetail } from './security';
 
 const DATA_DIR = path.join(
   process.env.XDG_DATA_HOME ?? path.join(os.homedir(), '.local', 'share'),
@@ -40,7 +41,7 @@ function unavailable(provider: UsageProvider, detail: string, usedPercent: numbe
     available: false,
     remainingPercent: null,
     usedPercent,
-    detail,
+    detail: sanitizeDetail(detail),
     updatedAt: Date.now(),
   };
 }
@@ -111,31 +112,25 @@ async function getJson(
   orgId: string | undefined,
   orgHeader: 'x-opencode-org-id' | 'x-org-id',
 ): Promise<unknown> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/json',
-    };
-    if (orgId) headers[orgHeader] = orgId;
-    const response = await fetch(url, { headers, signal: controller.signal });
-    const text = await response.text();
-    if (!response.ok) {
-      let message = `HTTP ${response.status}`;
-      try {
-        const parsed = JSON.parse(text) as { message?: string; type?: string };
-        if (parsed.message) message = parsed.message;
-        else if (parsed.type) message = parsed.type;
-      } catch {
-        /* keep status text */
-      }
-      throw new UsageHttpError(response.status, message);
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/json',
+  };
+  if (orgId) headers[orgHeader] = orgId;
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  const text = await response.text();
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try {
+      const parsed = JSON.parse(text) as { message?: string; type?: string };
+      if (parsed.message) message = parsed.message;
+      else if (parsed.type) message = parsed.type;
+    } catch {
+      /* keep status text */
     }
-    return text ? (JSON.parse(text) as unknown) : null;
-  } finally {
-    clearTimeout(timer);
+    throw new UsageHttpError(response.status, message);
   }
+  return text ? (JSON.parse(text) as unknown) : null;
 }
 
 async function goUsage(auth: Record<string, AuthEntry>, account: AccountState): Promise<UsageResult> {

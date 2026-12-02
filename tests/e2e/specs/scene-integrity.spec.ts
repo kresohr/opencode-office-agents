@@ -1,154 +1,122 @@
 import { expect, test } from '../fixtures/fixtures';
-import { mockControl, officeState } from '../fixtures/harness';
+import {
+  ROBOT_FRAME_PATTERN,
+  agentMarkers,
+  createChild,
+  sceneDebug,
+  setSessionStatus,
+} from '../fixtures/scene';
+import type { Page } from '@playwright/test';
 
-interface AgentState {
-  session: string;
-  kind: string;
-  room: number;
-  desk: number | null;
-  spot: number | null;
-  state: string;
-  facing: string;
+/** The canvas debug contract only describes robots, work and canvas geometry. */
+async function expectRobotRoomOnly(page: Page): Promise<void> {
+  expect(Object.keys(await sceneDebug(page)).sort()).toEqual([
+    'ch',
+    'cw',
+    'robots',
+    'scale',
+    'working',
+  ]);
 }
 
-async function agentStates(page: import('@playwright/test').Page): Promise<AgentState[]> {
-  return page.$$eval('[data-testid="agent-state"]', (els) =>
-    els.map((el) => {
-      const node = el as HTMLElement;
-      return {
-        session: node.dataset.sessionId ?? '',
-        kind: node.dataset.kind ?? '',
-        room: Number(node.dataset.room ?? 0),
-        desk: node.dataset.deskId ? Number(node.dataset.deskId) : null,
-        spot: node.dataset.spotIndex ? Number(node.dataset.spotIndex) : null,
-        state: node.dataset.state ?? '',
-        facing: node.dataset.facing ?? '',
-      };
-    }),
-  );
-}
-
-async function bubbleSessions(page: import('@playwright/test').Page): Promise<string[]> {
-  return page.$$eval('[data-testid="bubble"]', (els) =>
-    els.map((el) => (el as HTMLElement).dataset.sessionId ?? ''),
-  );
-}
-
-async function sceneDebug(
-  page: import('@playwright/test').Page,
-): Promise<{ rooms: number; items: number; working: number }> {
-  return page.evaluate(() => {
-    const canvas = document.querySelector('[data-testid="office-canvas"]') as HTMLElement | null;
-    return JSON.parse(canvas?.dataset.debug ?? '{}');
-  });
-}
-
-async function setSessionStatus(
-  page: import('@playwright/test').Page,
-  sessionID: string,
-  type: 'busy' | 'idle',
-): Promise<void> {
-  await mockControl(page, '/__control/event', {
-    type: 'session.status',
-    properties: { sessionID, status: { type } },
-  });
-}
-
-/**
- * Create a real session through the mock server's POST /session endpoint.
- * Unlike a raw `session.created` event this persists in the server's session
- * list, so a subsequent refetch does not silently drop the agent mid-test.
- */
-async function createChild(
-  page: import('@playwright/test').Page,
-  title: string,
-): Promise<string> {
-  const state = await officeState(page);
-  if (!state.port) throw new Error('mock server port unavailable');
-  const res = await fetch(`http://127.0.0.1:${state.port}/session`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title, agent: 'fixer', parentID: 'ses_alpha_root' }),
-  });
-  if (!res.ok) throw new Error(`create session failed: ${res.status}`);
-  const session = (await res.json()) as { id: string };
-  return session.id;
-}
-
-/** Every bubble must correspond to a rendered agent-state marker and vice versa. */
-async function expectBubblesMatchMarkers(page: import('@playwright/test').Page): Promise<void> {
-  const markers = (await agentStates(page)).map((s) => s.session).sort();
-  const bubbles = (await bubbleSessions(page)).sort();
-  expect(bubbles).toEqual(markers);
-}
-
-test('idle agents use one sofa item each and never open a room', async ({ office }) => {
+test('idle robot room exposes four stands, one orchestrator marker and one bubble', async ({
+  office,
+}) => {
   const { page } = office;
+  await expect(page.getByTestId('office-canvas')).toBeVisible();
 
-  await expect(page.getByTestId('agent-state')).toHaveCount(2);
-  let states = await agentStates(page);
-  expect(states).toHaveLength(2);
-  for (const s of states) {
-    expect(s.kind).toBe('sofa');
-    expect(s.room).toBe(0);
-    expect(s.desk).toBeNull();
-    expect(s.spot).not.toBeNull();
-    expect(s.state).toBe('idle');
-  }
-  await expect(page.getByTestId('bubble')).toHaveCount(2);
-  await expectBubblesMatchMarkers(page);
-  expect((await sceneDebug(page)).rooms).toBe(1);
-  await expect(page.getByTestId('zoom-controls')).toHaveCount(0);
+  await expect.poll(async () => (await sceneDebug(page)).robots).toBe(4);
+  await expect.poll(async () => (await sceneDebug(page)).working).toBe(0);
+  await expect.poll(async () => (await agentMarkers(page)).length).toBe(1);
 
-  // Five more idle agents would previously have spilled into an invisible
-  // second room and produced orphan bubbles. They are now capped at the five
-  // baked-in sofa seats: no extra scene items and no extra room.
-  for (let i = 0; i < 5; i++) {
-    await createChild(page, `idle-extra-${i}`);
-  }
-  await expect(page.getByTestId('agent-state')).toHaveCount(5);
-  await expect(page.getByTestId('bubble')).toHaveCount(5);
-  await expectBubblesMatchMarkers(page);
+  const markers = await agentMarkers(page);
+  expect(markers[0]).toMatchObject({
+    sessionId: 'ses_alpha_root',
+    kind: 'orchestrator',
+    state: 'idle',
+  });
 
-  states = await agentStates(page);
-  expect(states.every((s) => s.kind === 'sofa' && s.room === 0)).toBe(true);
-  expect(new Set(states.map((s) => s.spot)).size).toBe(5);
-  expect((await sceneDebug(page)).rooms).toBe(1);
-  await expect(page.getByTestId('zoom-controls')).toHaveCount(0);
+  await expect(page.getByTestId('bubble')).toHaveCount(1);
+  await expect(page.getByTestId('bubble')).toHaveAttribute('data-session-id', 'ses_alpha_root');
+  await expectRobotRoomOnly(page);
 });
 
-test('working agents face their desk monitor on left and right desks', async ({ office }) => {
+test('one busy child adds one robot marker but no extra bubble', async ({ office }) => {
   const { page } = office;
 
-  await expect(page.getByTestId('agent-state')).toHaveCount(2);
-  const workerId = await createChild(page, 'worker-two');
+  await setSessionStatus(page, 'ses_alpha_child', 'busy');
+  await expect.poll(async () => (await sceneDebug(page)).working).toBe(1);
+  await expect.poll(async () => (await sceneDebug(page)).robots).toBe(4);
+  await expect.poll(async () => (await agentMarkers(page)).length).toBe(2);
 
-  for (const id of ['ses_alpha_root', 'ses_alpha_child', workerId]) {
-    await setSessionStatus(page, id, 'busy');
-  }
+  await expect(page.getByTestId('bubble')).toHaveCount(1);
 
   await expect
-    .poll(async () => (await agentStates(page)).filter((s) => s.state === 'active').length)
-    .toBe(3);
+    .poll(async () => {
+      const marker = (await agentMarkers(page)).find(
+        (candidate) => candidate.sessionId === 'ses_alpha_child',
+      );
+      return marker ? { kind: marker.kind, state: marker.state } : null;
+    })
+    .toEqual({ kind: 'robot', state: 'active' });
+  await expect
+    .poll(async () => {
+      const marker = (await agentMarkers(page)).find(
+        (candidate) => candidate.sessionId === 'ses_alpha_child',
+      );
+      return marker?.frame ?? '';
+    })
+    .toMatch(ROBOT_FRAME_PATTERN);
+  const child = (await agentMarkers(page)).find(
+    (marker) => marker.sessionId === 'ses_alpha_child',
+  );
+  expect(child?.role).toBeTruthy();
 
-  const states = await agentStates(page);
-  const bySession = new Map(states.map((s) => [s.session, s]));
+  await expectRobotRoomOnly(page);
+});
 
-  const desk1 = bySession.get('ses_alpha_root');
-  expect(desk1?.kind).toBe('desk');
-  expect(desk1?.desk).toBe(1);
-  expect(desk1?.facing).toBe('left');
+test('six busy descendants fill every robot stand without extra bubbles', async ({ office }) => {
+  const { page } = office;
 
-  const desk2 = bySession.get('ses_alpha_child');
-  expect(desk2?.kind).toBe('desk');
-  expect(desk2?.desk).toBe(2);
-  expect(desk2?.facing).toBe('left');
+  // The seeded designer plus five persisted children: six busy descendants
+  // occupy all six robot stands (the last two stands appear on demand).
+  const workers = ['ses_alpha_child'];
+  for (let i = 0; i < 5; i++) workers.push(await createChild(page, `stand-worker-${i}`));
+  for (const id of workers) await setSessionStatus(page, id, 'busy');
 
-  const desk3 = bySession.get(workerId);
-  expect(desk3?.kind).toBe('desk');
-  expect(desk3?.desk).toBe(3);
-  expect(desk3?.facing).toBe('right');
+  await expect.poll(async () => (await sceneDebug(page)).working).toBe(6);
+  await expect.poll(async () => (await sceneDebug(page)).robots).toBe(6);
+  await expect.poll(async () => (await agentMarkers(page)).length).toBe(7);
+  await expect(page.getByTestId('bubble')).toHaveCount(1);
 
-  await expectBubblesMatchMarkers(page);
-  expect((await sceneDebug(page)).rooms).toBe(1);
+  await expect
+    .poll(
+      async () => {
+        const robots = (await agentMarkers(page)).filter((marker) => marker.kind === 'robot');
+        return (
+          robots.length === 6 &&
+          robots.every(
+            (marker) =>
+              marker.state === 'active' &&
+              ROBOT_FRAME_PATTERN.test(marker.frame) &&
+              marker.role.length > 0,
+          )
+        );
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+
+  const markers = await agentMarkers(page);
+  const robots = markers.filter((marker) => marker.kind === 'robot');
+  expect(robots).toHaveLength(6);
+  for (const robot of robots) {
+    expect(robot.kind).toBe('robot');
+    expect(robot.state).toBe('active');
+    expect(robot.frame).toMatch(ROBOT_FRAME_PATTERN);
+    expect(robot.role).not.toBe('');
+  }
+  expect(markers.filter((marker) => marker.kind === 'orchestrator')).toHaveLength(1);
+
+  await expectRobotRoomOnly(page);
 });

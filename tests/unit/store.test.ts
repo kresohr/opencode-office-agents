@@ -18,7 +18,6 @@ vi.mock('../../src/lib/office', () => ({
   setWorkspace: vi.fn(),
   readConfig: vi.fn(),
   writeConfig: vi.fn(),
-  revealPath: vi.fn(),
 }));
 
 type StoreModule = typeof import('../../src/state/store');
@@ -80,7 +79,6 @@ beforeEach(async () => {
     mode: '',
     model: null,
     variant: 'high',
-    calibration: false,
     toast: null,
     ready: false,
     historyOpen: false,
@@ -602,7 +600,7 @@ describe('appendPart', () => {
   });
 });
 
-describe('server + calibration actions', () => {
+describe('server actions', () => {
   it('restarts the server and resyncs', async () => {
     store.setState({ office: active(WS_A), sessions: [session('ses_a')], selectedSession: 'ses_a' });
     stubWorkspaceData([], [session('ses_b', { directory: WS_B })]);
@@ -612,19 +610,5 @@ describe('server + calibration actions', () => {
     await vi.waitFor(() => expect(store.getState().ready).toBe(true));
     expect(store.getState().office?.workspace).toBe(WS_B);
     expect(store.getState().sessions.map((s) => s.id)).toEqual(['ses_b']);
-  });
-
-  it('toggles calibration, saves and resets desk anchors', () => {
-    store.getState().toggleCalibration();
-    expect(store.getState().calibration).toBe(true);
-
-    const moved = store.getState().desks.map((d) => ({ ...d, x: d.x + 1 }));
-    store.getState().setDesks(moved);
-    store.getState().saveDesks();
-    expect(store.getState().calibration).toBe(false);
-    expect(JSON.parse(localStorage.getItem('office.desk-calibration.v1') as string)).toHaveLength(10);
-
-    store.getState().resetDesks();
-    expect(localStorage.getItem('office.desk-calibration.v1')).toBeNull();
   });
 });

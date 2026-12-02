@@ -22,7 +22,6 @@ vi.mock('../../../src/lib/office', () => ({
   setWorkspace: vi.fn(),
   readConfig: vi.fn(),
   writeConfig: vi.fn(),
-  revealPath: vi.fn(),
 }));
 
 import * as office from '../../../src/lib/office';

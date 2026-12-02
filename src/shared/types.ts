@@ -92,6 +92,25 @@ export interface PermissionRequest {
   always?: string[];
 }
 
+export interface QuestionOption {
+  label: string;
+  description: string;
+}
+
+export interface QuestionInfo {
+  question: string;
+  header: string;
+  options: QuestionOption[];
+  multiple?: boolean;
+  custom?: boolean;
+}
+
+export interface QuestionRequest {
+  id: string;
+  sessionID: string;
+  questions: QuestionInfo[];
+}
+
 export interface TextPart {
   id?: string;
   type: 'text';
@@ -143,12 +162,6 @@ export interface EventEnvelope<T = Record<string, unknown>> {
   properties: T;
 }
 
-export interface PromptOptions {
-  agent?: string;
-  model?: { providerID: string; modelID: string };
-  variant?: string;
-  noReply?: boolean;
-}
 
 /* -------------------------------- Config -------------------------------- */
 
@@ -205,8 +218,6 @@ export interface OfficeBridge {
   getUsage(provider: UsageProvider): Promise<UsageResult>;
   readConfig(kind: ConfigKind): Promise<ConfigFileInfo>;
   writeConfig(kind: ConfigKind, data: Record<string, unknown>): Promise<ConfigWriteResult>;
-  /** Reveal a file/folder in Finder (used by the config modal). */
-  revealPath(path: string): Promise<void>;
 }
 
 declare global {

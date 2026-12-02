@@ -1,33 +1,71 @@
 # OpenCode Office OS
 
-A retro 2D isometric office UI for [OpenCode](https://opencode.ai) agents. Each
-live agent becomes a character in a pixel-art office: working agents sit at desks
-tapping at lit CRT monitors, idle agents lounge on the sofas, and status bubbles
-above their heads show what they are doing. Multi-room, zoomable, click-to-open
-session terminals.
-
-![Screenshot](docs/screenshot.jpg)
+A retro pixel-art **single-room robot office** for [OpenCode](https://opencode.ai)
+agents. Your root session appears as one of the two humans baked into the room
+(the orchestrator), while busy subagents take over stationary robot stands on the
+checker floor. Busy robots animate, show a name/activity label, and open their
+session terminal when clicked; idle robots keep animating unattended.
 
 > **Unofficial.** This project is not affiliated with or endorsed by OpenCode.
 
+## What you get
+
+- **One isometric room** rendered from a 2752×1536 pixel-art plate — no desks,
+  chairs or separate rooms to calibrate.
+- **Root session = the orchestrator human.** The newest root (or the selected
+  session's root) is drawn as one of the two people already in the room; a
+  bubble above their head shows the agent name, model and current activity.
+- **Up to six stationary robot stands.** Four are always visible; two extra
+  stands appear only while additional subagents are busy.
+- **Eight-frame robot animation.** Idle robots cycle the first four frames;
+  working robots cycle all eight, holding each frame for a few seconds.
+- **Click a busy robot** to open its session in a resizable, maximizable terminal.
+- **Multi-session tabs** for every session you open, plus a searchable session
+  history grouped by the current session tree.
+- **Subagent config editor** with structured and raw-JSON views for
+  `oh-my-opencode-slim.json` / `oh-my-opencode.json`.
+- **Usage battery** in the top bar (OpenCode Go / Zen / OpenCode), refreshed
+  from your own quota.
+- **Permission and question toasts** for tool approvals and agent questions,
+  including multi-select and free-text answers.
+- Workspace picker with five recent workspaces and a native folder browser.
+
 ## How it works
 
-The Electron **main process** (`electron/`) manages a local OpenCode server:
-it spawns `opencode serve`, proxies HTTP + Server-Sent-Events over an IPC bridge,
-and persists workspace recents. The React **renderer** (`src/`) subscribes to
-session events, maps the live agent tree to a physical office (`src/lib/scene.ts`),
-and draws everything to a `<canvas>` (`src/ui/OfficeCanvas.tsx`).
+The Electron **main process** (`electron/`) owns the local OpenCode server:
 
-- Working agent → seated at a desk, monitor ON.
-- Idle agent → on one of the five sofa spots.
-- More than 10 working agents → a second fitted room with zoom controls.
-- More than 5 idle agents → capped at the sofas with a "+N waiting" indicator.
+- it spawns `opencode serve` with the selected workspace as `cwd`,
+- proxies HTTP and Server-Sent Events over a typed IPC bridge,
+- persists workspace recents, reads/writes local OpenCode config, and resolves
+  the usage battery's quota lookup.
+
+The React **renderer** (`src/`) subscribes to session events and maps the live
+session tree to the room (`src/lib/scene.ts`):
+
+- the root session becomes the orchestrator human,
+- busy descendant sessions fill the robot stands (first four always present),
+- idle robots keep animating unattended,
+- the canvas (`src/ui/OfficeCanvas.tsx`) draws the room plate, the robot sprites
+  and the status labels, while React renders the surrounding UI.
 
 ## Requirements
 
 - **Node.js ≥ 22**
 - The **`opencode` CLI** on your `PATH` (or set `OFFICE_OPENCODE_BIN` to its path).
 - macOS, Windows, or Linux.
+
+## Install
+
+macOS on Apple Silicon via Homebrew:
+
+```bash
+brew tap kresohr/tap
+brew install --cask opencode-office-os
+```
+
+The v1 build is ad-hoc signed but **not notarized**. On first launch macOS may
+say the app is damaged or cannot be verified; open **System Settings → Privacy &
+Security**, find the OpenCode Office OS notice, and click **Open Anyway** once.
 
 ## Run from source
 
@@ -48,19 +86,20 @@ its events.
 | `OFFICE_WORKSPACE` | Workspace directory to open on launch (defaults to the last recent). |
 | `OFFICE_OPENCODE_BIN` | Path to the `opencode` binary (default `opencode`). |
 | `OFFICE_STATE_DIR` | Override where `state.json` (workspace recents) is stored. |
-| `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD` | Basic-auth credentials for the local server (if it requires auth). |
+| `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD` | Basic-auth credentials for the local server. If no password is set, the app generates a per-launch secret and injects it into the managed server. |
 | `VITE_DEV_SERVER_URL` | Set by the dev tooling to load the renderer from Vite. |
 
 ## Build & package
 
 ```bash
-npm run build:web   # renderer only -> dist/
+npm run build:web   # renderer -> dist/ + main/preload -> dist-electron/
 npm run build       # typecheck + vite build + electron-builder installers
 npm run build:dir   # unpacked build (fast) -> release/
 ```
 
 Packaging is configured by the `build` block in `package.json`; the app icon is
-generated from `build/icon.png`.
+`build/icon.png`. The packaged app ships `dist/`, `dist-electron/`,
+`package.json`, `LICENSE` and `NOTICE`.
 
 ## Test & verify
 
@@ -68,8 +107,15 @@ generated from `build/icon.png`.
 npm run typecheck     # tsc --noEmit
 npm run test:unit     # Vitest (jsdom + node)
 npm run test:e2e      # Playwright against real Electron + a mock OpenCode server
-npm run verify:visual # sharp-based pixel checks against a captured canvas render
 npm run smoke         # boot Electron, assert server spawn/health/reap
+```
+
+Asset tooling:
+
+```bash
+npm run sprites        # rebuild robot frames (assets-src/robots/ -> public/sprites/)
+npm run assets:preview # regenerate small, model-safe previews in .preview/
+npm run preprocess     # alias for the sprite rebuild
 ```
 
 > **e2e caveat:** the Playwright suite launches real Electron windows, which steal
@@ -79,16 +125,21 @@ npm run smoke         # boot Electron, assert server spawn/health/reap
 ## Project layout
 
 ```
-electron/            main process + preload bridge (server lifecycle, SSE, config)
-src/shared/types.ts  IPC + OpenCode API contract (types only)
-src/lib/             pure helpers (scene mapping, hit-testing, animation, format)
-src/data/            calibrated scene data (desks, chairs, sofas, animation, sprites)
-src/ui/              canvas renderer + UI components
-src/state/store.ts   Zustand store (sessions, events, actions)
-public/assets/       optimized runtime art (.webp) + fonts
-public/sprites/      chroma-keyed sprite atlas + manifest.json
-scripts/             asset calibration + verification tooling
-tests/               unit (Vitest) + e2e (Playwright Electron)
+electron/              main process + preload bridge (server lifecycle, SSE, config, usage)
+src/shared/types.ts    IPC + OpenCode API contract (types only)
+src/lib/               pure helpers (scene mapping, hit testing, formatting)
+src/data/room.ts       room plate, orchestrator spots, robot stands
+src/data/robots.ts     robot frame order + hold timings (reads robots.json)
+src/data/robots.json   generated frame metadata (size + foot anchor)
+src/ui/                canvas renderer, terminal, tabs, history, config, toasts
+src/state/store.ts     Zustand store (sessions, events, actions)
+public/assets/         optimized runtime art (office-room.webp) + fonts
+public/sprites/robots/ generated robot animation frames (8 PNGs)
+public/sprites/icons/  small UI icons drawn in bubbles/toasts
+scripts/               sprite/asset preprocessing + smoke tooling
+tests/                 unit (Vitest) + e2e (Playwright Electron)
+.agents/skills/        checked-in agent skills (e.g. electron-best-practices)
+assets-src/            large source art + robot source frames (git-ignored)
 ```
 
 ## Privacy
@@ -107,11 +158,12 @@ through the OpenCode server itself.
   not sold standalone): *Press Start 2P* (© 2012 The Press Start 2P Project Authors,
   Reserved Font Name "Press Start 2P") and *VT323* (© 2011 The VT323 Project Authors).
   Full text + attribution: `public/assets/fonts/OFL.txt` and `LICENSE.md`.
-- **Pixel art** (office plates + character sprites) is **AI-generated with Google
-  Gemini** — see [`NOTICE`](NOTICE). It is included so the app can run; it is **not**
-  covered by the MIT license, and the authors make no exclusive copyright claim over
-  it (it is used under Google's Gemini terms). Large source `.jpeg` art is not
-  committed — only optimized `.webp` runtime assets ship; regenerate via `assets-src/`.
+- **Pixel art** (the room plate, robot animation frames, and UI icons) is
+  **AI-generated with Google Gemini** — see [`NOTICE`](NOTICE). It is included so
+  the app can run; it is **not** covered by the MIT license, and the authors make
+  no exclusive copyright claim over it (it is used under Google's Gemini terms).
+  Large source `.jpeg` art is not committed — only optimized runtime assets ship;
+  regenerate via `assets-src/`.
 
 ## Contributing
 

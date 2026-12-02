@@ -45,6 +45,7 @@ export function TopBar({ onOpenConfig }: TopBarProps) {
 
       <div className="workspace-wrap" ref={wrapRef}>
         <button
+          type="button"
           className="workspace-btn"
           data-testid="workspace-button"
           onClick={() => setMenuOpen((open) => !open)}
@@ -64,6 +65,7 @@ export function TopBar({ onOpenConfig }: TopBarProps) {
       </div>
 
       <button
+        type="button"
         className={`status-pill ${statusClass}`}
         data-testid="topbar-status"
         onClick={() => void retryServer()}
@@ -74,7 +76,7 @@ export function TopBar({ onOpenConfig }: TopBarProps) {
         <span>{statusText}</span>
       </button>
 
-      <button className="btn btn-ghost" data-testid="config-button" onClick={onOpenConfig} aria-label="Open subagent configuration" style={{ marginLeft: 10 }}>
+      <button type="button" className="btn btn-ghost" data-testid="config-button" onClick={onOpenConfig} aria-label="Open subagent configuration" style={{ marginLeft: 10 }}>
         <span aria-hidden="true">◈</span> Subagent Config
       </button>
     </header>

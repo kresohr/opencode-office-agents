@@ -8,7 +8,6 @@ import {
   listSessions,
   onEvent,
   onState,
-  prompt,
   readConfig,
   replyPermission,
   request,
@@ -29,7 +28,6 @@ function bridge(over: Partial<OfficeBridge> = {}): OfficeBridge {
     restartServer: vi.fn(() => Promise.resolve({ status: 'active', serverUrl: null, workspace: '/w', port: null })),
     readConfig: vi.fn(() => Promise.resolve({ kind: 'slim', path: '/p', exists: false, data: null })),
     writeConfig: vi.fn(() => Promise.resolve({ ok: true, path: '/p' })),
-    revealPath: vi.fn(() => Promise.resolve()),
     ...over,
   } as OfficeBridge;
 }
@@ -101,29 +99,6 @@ describe('renderer bridge helpers', () => {
     expect(b.request).toHaveBeenCalledWith('GET', '/session/ses_a%2Fb/message?limit=8', undefined);
     await listMessages('ses_plain');
     expect(b.request).toHaveBeenCalledWith('GET', '/session/ses_plain/message', undefined);
-  });
-
-  it('builds prompt_async bodies with optional fields', async () => {
-    const b = bridge();
-    (window as unknown as { office: OfficeBridge }).office = b;
-    await prompt('ses_1', 'hello', {
-      agent: 'orchestrator',
-      model: { providerID: 'opencode-go', modelID: 'm' },
-      variant: 'high',
-      noReply: true,
-    });
-    expect(b.request).toHaveBeenCalledWith('POST', '/session/ses_1/prompt_async', {
-      parts: [{ type: 'text', text: 'hello' }],
-      agent: 'orchestrator',
-      model: { providerID: 'opencode-go', modelID: 'm' },
-      variant: 'high',
-      noReply: true,
-    });
-
-    await prompt('ses_2', 'plain');
-    expect(b.request).toHaveBeenCalledWith('POST', '/session/ses_2/prompt_async', {
-      parts: [{ type: 'text', text: 'plain' }],
-    });
   });
 
   it('calls abort and permission reply endpoints', async () => {
