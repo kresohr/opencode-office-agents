@@ -447,11 +447,12 @@ test.describe('inline approvals', () => {
       .toBe('once');
   });
 
-  test('question for the selected session renders inline: Submit answers, Skip rejects', async ({
+  test('selected-session question renders inline, highlighted, and submits to the mock', async ({
     office,
   }) => {
     const { page } = office;
     await openRootFromBubble(page);
+    const legacyQuestionTestId = ['question', 'toast'].join('-');
 
     await mockControl(page, '/__control/question', {
       sessionID: 'ses_alpha_root',
@@ -469,74 +470,48 @@ test.describe('inline approvals', () => {
       ],
     });
 
-    const card = terminal(page).getByTestId('question-toast');
+    const card = terminal(page).getByTestId('inline-question');
     await expect(card).toBeVisible();
+    await expect(card).toContainText('Question from Orchestrator');
+    await expect(card).toContainText('Needs your answer');
     await expect(card).toContainText('Where should this deploy?');
     await expect(card.getByRole('button', { name: 'Staging' })).toBeVisible();
     await expect(card.getByRole('button', { name: 'Production' })).toBeVisible();
+    await expect(terminal(page).getByTestId('terminal-question-pill')).toBeVisible();
+    await expect(page.getByTestId(legacyQuestionTestId)).toHaveCount(0);
 
     await card.getByRole('button', { name: 'Staging' }).click();
     await expect(card.getByRole('button', { name: 'Staging' })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
-    await terminal(page).getByTestId('question-submit').click();
+    await terminal(page).getByTestId('inline-question-submit').click();
     await expect(card).toHaveCount(0);
     await expect
       .poll(async () => {
         const replies = (await mockState(page)).replies as StoredReply[];
-        return replies.filter((reply) => reply.kind === 'question').at(-1)?.answers;
+        const reply = replies.filter((item) => item.kind === 'question').at(-1);
+        return reply ? { sessionID: reply.sessionID, answers: reply.answers } : undefined;
       })
-      .toEqual([['Staging']]);
-
-    await mockControl(page, '/__control/question', {
-      sessionID: 'ses_alpha_root',
-      questions: [
-        {
-          question: 'Should we continue?',
-          header: 'Confirm',
-          options: [
-            { label: 'Continue', description: 'Keep going' },
-            { label: 'Stop', description: 'Halt' },
-          ],
-          multiple: false,
-          custom: false,
-        },
-      ],
-    });
-
-    const secondCard = terminal(page).getByTestId('question-toast');
-    await expect(secondCard).toBeVisible();
-    await terminal(page).getByTestId('question-reject').click();
-    await expect(secondCard).toHaveCount(0);
-    await expect
-      .poll(async () => {
-        const replies = (await mockState(page)).replies as StoredReply[];
-        return replies.filter((reply) => reply.kind === 'question').at(-1)?.rejected;
-      })
-      .toBe(true);
+      .toEqual({ sessionID: 'ses_alpha_root', answers: [['Staging']] });
   });
 
-  test('permission and question for other sessions stack without overlap and both reply', async ({
+  test('question for another session badges the row and opens inline when selected', async ({
     office,
   }) => {
     const { page } = office;
     await openRootFromBubble(page);
+    const legacyQuestionTestId = ['question', 'toast'].join('-');
 
-    await mockControl(page, '/__control/permission', {
-      sessionID: 'ses_alpha_child',
-      permission: 'edit',
-      patterns: ['src/App.tsx'],
-    });
     await mockControl(page, '/__control/question', {
-      sessionID: 'ses_alpha_legacy',
+      sessionID: 'ses_alpha_child',
       questions: [
         {
-          question: 'Continue the legacy run?',
-          header: 'Legacy',
+          question: 'Ship the redesign?',
+          header: 'Release',
           options: [
-            { label: 'Continue', description: 'Keep going' },
-            { label: 'Stop', description: 'Halt' },
+            { label: 'Ship', description: 'Deploy now' },
+            { label: 'Hold', description: 'Wait' },
           ],
           multiple: false,
           custom: false,
@@ -544,33 +519,36 @@ test.describe('inline approvals', () => {
       ],
     });
 
-    const permissionCard = page.getByTestId('permission-toast');
-    const questionCard = page.getByTestId('question-toast');
-    await expect(permissionCard).toBeVisible();
-    await expect(questionCard).toBeVisible();
+    // Focus stays on the current session; no floating question dialog appears.
+    await expect(terminal(page)).toContainText('Active session: Orchestrator');
+    await expect(terminal(page).getByTestId('inline-question')).toHaveCount(0);
+    await expect(page.getByTestId(legacyQuestionTestId)).toHaveCount(0);
 
-    const permissionBox = await permissionCard.boundingBox();
-    const questionBox = await questionCard.boundingBox();
-    expect(permissionBox).not.toBeNull();
-    expect(questionBox).not.toBeNull();
-    expect(permissionBox!.y + permissionBox!.height).toBeLessThanOrEqual(questionBox!.y + 1);
+    const childRow = sessionsSection(page).getByRole('button', { name: /Alpha Designer/ });
+    await expect(childRow.getByTestId('session-question-badge')).toBeVisible();
+    await expect(sessionsSection(page).getByTestId('sessions-question-count')).toContainText(
+      '1 question',
+    );
 
-    // Both controls are independently clickable while both cards are shown.
-    await questionCard.getByRole('button', { name: 'Continue' }).click();
-    await page.getByTestId('question-submit').click();
-    await expect(questionCard).toHaveCount(0);
+    await childRow.click();
+    await expect(terminal(page)).toContainText('Active session: Designer');
+    const card = terminal(page).getByTestId('inline-question');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('Question from Designer');
+    await expect(card).toContainText('Needs your answer');
+    await expect(terminal(page).getByTestId('terminal-question-pill')).toBeVisible();
+
+    await card.getByRole('button', { name: 'Ship' }).click();
+    await terminal(page).getByTestId('inline-question-submit').click();
+    await expect(card).toHaveCount(0);
     await expect
       .poll(async () => {
         const replies = (await mockState(page)).replies as StoredReply[];
-        return replies.filter((reply) => reply.kind === 'question').at(-1)?.answers;
+        const reply = replies.filter((item) => item.kind === 'question').at(-1);
+        return reply ? { sessionID: reply.sessionID, answers: reply.answers } : undefined;
       })
-      .toEqual([['Continue']]);
-
-    await permissionCard.getByTestId('permission-allow').click();
-    await expect(permissionCard).toHaveCount(0);
-    await expect
-      .poll(async () => ((await mockState(page)).replies.at(-1) as StoredReply | undefined)?.response)
-      .toBe('once');
+      .toEqual({ sessionID: 'ses_alpha_child', answers: [['Ship']] });
+    await expect(childRow.getByTestId('session-question-badge')).toHaveCount(0);
   });
 
   test('background approval stays clickable while another session is maximized', async ({

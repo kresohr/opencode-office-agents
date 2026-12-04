@@ -11,6 +11,8 @@
  *   POST /session/:id/prompt_async     (rejects sessions from another directory)
  *   POST /session/:id/abort
  *   POST /session/:id/permissions/:pid
+ *   POST /question/:requestID/reply
+ *   POST /question/:requestID/reject
  *   GET  /find/file?query=
  *   POST /__control/permission         (emit permission.asked)
  *   POST /__control/question           (emit question.asked)
@@ -320,24 +322,23 @@ const server = http.createServer(async (req, res) => {
     return json(res, 204, undefined);
   }
 
-  const questionReplyMatch = pathname.match(/^\/session\/([^/]+)\/question\/([^/]+)\/reply$/);
-  if (questionReplyMatch && method === 'POST') {
-    const sessionID = decodeURIComponent(questionReplyMatch[1]);
-    const requestID = decodeURIComponent(questionReplyMatch[2]);
-    const body = await readBody(req);
-    state.replies.push({ at: now(), sessionID, requestID, kind: 'question', answers: body.answers });
-    save();
-    emit('question.replied', { sessionID, requestID });
-    return json(res, 204, undefined);
-  }
-
-  const questionRejectMatch = pathname.match(/^\/session\/([^/]+)\/question\/([^/]+)\/reject$/);
-  if (questionRejectMatch && method === 'POST') {
-    const sessionID = decodeURIComponent(questionRejectMatch[1]);
-    const requestID = decodeURIComponent(questionRejectMatch[2]);
-    state.replies.push({ at: now(), sessionID, requestID, kind: 'question', rejected: true });
-    save();
-    emit('question.rejected', { sessionID, requestID });
+  const questionMatch = pathname.match(/^\/question\/([^/]+)\/(reply|reject)$/);
+  if (questionMatch && method === 'POST') {
+    const requestID = decodeURIComponent(questionMatch[1]);
+    const action = questionMatch[2];
+    const stored = state.questions.find((question) => question.id === requestID);
+    if (!stored) return json(res, 404, { name: 'NotFound', message: `Question not found: ${requestID}` });
+    const sessionID = stored.sessionID;
+    if (action === 'reply') {
+      const body = await readBody(req);
+      state.replies.push({ at: now(), sessionID, requestID, kind: 'question', answers: body.answers });
+      save();
+      emit('question.replied', { sessionID, requestID, answers: body.answers });
+    } else {
+      state.replies.push({ at: now(), sessionID, requestID, kind: 'question', rejected: true });
+      save();
+      emit('question.rejected', { sessionID, requestID });
+    }
     return json(res, 204, undefined);
   }
 

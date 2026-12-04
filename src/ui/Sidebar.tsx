@@ -137,6 +137,7 @@ export function Sidebar({ focusSection = null, focusTick = 0 }: Props) {
   const sessions = useStore((s) => s.sessions);
   const messages = useStore((s) => s.messages);
   const busySessions = useStore((s) => s.busySessions);
+  const questions = useStore((s) => s.questions);
   const selectedSession = useStore((s) => s.selectedSession);
   const openSession = useStore((s) => s.openSession);
   const newSession = useStore((s) => s.newSession);
@@ -161,6 +162,20 @@ export function Sidebar({ focusSection = null, focusTick = 0 }: Props) {
         ),
     [sessions, workspace],
   );
+
+  const scopedQuestionSessionIds = useMemo(() => {
+    const ids = new Set(scopedSessions.map((session) => session.id));
+    return new Set(
+      questions
+        .filter((question) => ids.has(question.sessionID))
+        .map((question) => question.sessionID),
+    );
+  }, [questions, scopedSessions]);
+
+  const scopedQuestionCount = useMemo(() => {
+    const ids = new Set(scopedSessions.map((session) => session.id));
+    return questions.filter((question) => ids.has(question.sessionID)).length;
+  }, [questions, scopedSessions]);
 
   const agentRows = useMemo<AgentRow[]>(() => {
     const configured = agents.filter((agent) => !agent.hidden);
@@ -341,6 +356,11 @@ export function Sidebar({ focusSection = null, focusTick = 0 }: Props) {
             <Icon name={sessionsOpen ? 'chevron-down' : 'chevron-right'} size={13} />
             <span>Sessions</span>
             <span className="os-count">{scopedSessions.length}</span>
+            {scopedQuestionCount > 0 && (
+              <span className="os-question-count" data-testid="sessions-question-count">
+                {scopedQuestionCount} question{scopedQuestionCount === 1 ? '' : 's'}
+              </span>
+            )}
           </button>
           {sessionsOpen && (
             <div className="os-session-list">
@@ -351,6 +371,7 @@ export function Sidebar({ focusSection = null, focusTick = 0 }: Props) {
                   : undefined;
                 const active = session.id === selectedSession;
                 const live = Boolean(busySessions[session.id]);
+                const hasQuestion = scopedQuestionSessionIds.has(session.id);
                 return (
                   <button
                     type="button"
@@ -370,7 +391,14 @@ export function Sidebar({ focusSection = null, focusTick = 0 }: Props) {
                         {relativeTime(session.time?.updated ?? session.time?.created) || 'No activity'}
                       </span>
                     </span>
-                    {live && <span className="os-dot is-live" title="Session live" />}
+                    <span className="os-session-badges">
+                      {hasQuestion && (
+                        <span className="os-question-badge" data-testid="session-question-badge">
+                          Question
+                        </span>
+                      )}
+                      {live && <span className="os-dot is-live" title="Session live" />}
+                    </span>
                   </button>
                 );
               })}

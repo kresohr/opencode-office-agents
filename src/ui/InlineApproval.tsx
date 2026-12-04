@@ -24,7 +24,6 @@ export function InlineApproval({ sessionId }: Props) {
   const agentName = session ? agentLabel(session) : 'An agent';
   const modelName = session ? resolveModelName(session, agents, providers, storeModel) : null;
   const globalPermissionHidden = Boolean(sessionId && permissions[0]?.sessionID === sessionId);
-  const globalQuestionHidden = Boolean(sessionId && questions[0]?.sessionID === sessionId);
 
   const [selections, setSelections] = useState<Record<number, string[]>>({});
   const [customText, setCustomText] = useState<Record<number, string>>({});
@@ -40,9 +39,6 @@ export function InlineApproval({ sessionId }: Props) {
   const permissionAllowId = globalPermissionHidden ? 'permission-allow' : 'inline-permission-allow';
   const permissionDenyId = globalPermissionHidden ? 'permission-deny' : 'inline-permission-deny';
   const permissionAlwaysId = globalPermissionHidden ? 'permission-always' : 'inline-permission-always';
-  const questionTestId = globalQuestionHidden ? 'question-toast' : 'inline-question';
-  const questionSubmitId = globalQuestionHidden ? 'question-submit' : 'inline-question-submit';
-  const questionRejectId = globalQuestionHidden ? 'question-reject' : 'inline-question-reject';
 
   const toggle = (index: number, label: string, multiple?: boolean) => {
     setSelections((previous) => {
@@ -134,7 +130,7 @@ export function InlineApproval({ sessionId }: Props) {
       {question && (
         <section
           className="os-approval-card is-question"
-          data-testid={questionTestId}
+          data-testid="inline-question"
           role="alertdialog"
           aria-label="Question"
         >
@@ -142,8 +138,8 @@ export function InlineApproval({ sessionId }: Props) {
             <span className="os-approval-icon" aria-hidden="true">
               <Icon name="question" size={15} />
             </span>
-            <span className="os-approval-title">{agentName} asks:</span>
-            <span className="os-approval-model">{question.questions.length} question{question.questions.length === 1 ? '' : 's'}</span>
+            <span className="os-approval-title">Question from {agentName}</span>
+            <span className="os-question-chip">Needs your answer</span>
           </div>
           <div className="os-question-list">
             {question.questions.map((item, questionIndex) => (
@@ -186,7 +182,7 @@ export function InlineApproval({ sessionId }: Props) {
             <button
               type="button"
               className="os-button is-amber"
-              data-testid={questionSubmitId}
+              data-testid="inline-question-submit"
               aria-label="Submit answer"
               onClick={submitQuestion}
             >
@@ -195,7 +191,7 @@ export function InlineApproval({ sessionId }: Props) {
             <button
               type="button"
               className="os-button"
-              data-testid={questionRejectId}
+              data-testid="inline-question-reject"
               aria-label="Reject"
               onClick={() => void rejectQuestion(question.id)}
             >

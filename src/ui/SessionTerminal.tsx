@@ -195,6 +195,7 @@ export function SessionTerminal({ isTop = true }: Props) {
   const sessions = useStore((s) => s.sessions);
   const messages = useStore((s) => s.messages);
   const busySessions = useStore((s) => s.busySessions);
+  const questions = useStore((s) => s.questions);
   const providers = useStore((s) => s.providers);
   const storeModel = useStore((s) => s.model);
   const agents = useStore((s) => s.agents);
@@ -362,6 +363,9 @@ export function SessionTerminal({ isTop = true }: Props) {
   };
 
   const title = `ACTIVE SESSION: ${agentLabel(session)}`;
+  const questionPending = Boolean(
+    sessionId && questions.some((question) => question.sessionID === sessionId),
+  );
   const busy =
     Boolean(sessionId && busySessions[sessionId]) ||
     list.some((m) =>
@@ -427,6 +431,12 @@ export function SessionTerminal({ isTop = true }: Props) {
           <span className="os-terminal-meta">
             <span>Active session: {agentLabel(session)}</span>
             {modelName && <span>{modelName}</span>}
+            {questionPending && (
+              <span className="os-terminal-question" data-testid="terminal-question-pill">
+                <span className="os-term-question-dot" aria-hidden="true" />
+                Question
+              </span>
+            )}
             {busy && (
               <span className="os-terminal-live">
                 <span className="os-dot is-live" />

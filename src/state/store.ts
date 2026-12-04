@@ -347,6 +347,12 @@ export const useStore = create<Store>((set, get) => ({
     const existing = get().questions;
     if (existing.some((q) => q.id === question.id)) return;
     set({ questions: [...existing, question] });
+    const selected = get().selectedSession;
+    if (!selected) {
+      get().openSession(question.sessionID);
+    } else if (selected === question.sessionID) {
+      set({ logsOpen: true });
+    }
   },
 
   resolveQuestion: (id) => {

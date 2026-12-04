@@ -4,7 +4,6 @@ import { OfficeCanvas, sceneToScreen, sceneView } from './ui/OfficeCanvas';
 import { BottomConsole } from './ui/BottomConsole';
 import { SessionTerminal } from './ui/SessionTerminal';
 import { PermissionToasts } from './ui/PermissionToasts';
-import { QuestionToasts } from './ui/QuestionToasts';
 import { SessionTabs } from './ui/SessionTabs';
 import { ConfigModal } from './ui/ConfigModal';
 import { IconRail, type RailView } from './ui/IconRail';
@@ -259,7 +258,6 @@ export default function App() {
 
       <div className="os-approval-layer">
         <PermissionToasts />
-        <QuestionToasts />
       </div>
       {configOpen && <ConfigModal onClose={closeConfig} />}
 
