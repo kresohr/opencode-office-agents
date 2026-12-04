@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QuestionToasts } from '../../../src/ui/QuestionToasts';
 import { useStore } from '../../../src/state/store';
@@ -101,6 +101,48 @@ describe('QuestionToasts', () => {
     await user.click(screen.getByRole('button', { name: /submit/i }));
 
     await waitFor(() => expect(office.replyQuestion).toHaveBeenCalledWith('ses_1', 'que_1', [['four']]));
+  });
+
+  it('clears selections and custom text when the active question changes', async () => {
+    const user = userEvent.setup();
+    useStore.setState({ questions: [question()] });
+    render(<QuestionToasts />);
+
+    // Answer question A with both a preset option and custom text.
+    await user.click(screen.getByRole('button', { name: '2' }));
+    await user.type(screen.getByPlaceholderText(/type your own answer/i), 'four');
+
+    // Replace the active request with question B (multi-select so stale
+    // selections would be appended to B's answer if they were not cleared).
+    act(() => {
+      useStore.setState({
+        questions: [
+          {
+            id: 'que_2',
+            sessionID: 'ses_1',
+            questions: [
+              {
+                question: 'Second question',
+                header: 'Again',
+                options: [
+                  { label: '4', description: 'Four' },
+                  { label: '5', description: 'Five' },
+                ],
+                multiple: true,
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    await waitFor(() => expect(screen.getByText('Second question')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: '4' }));
+    await user.click(screen.getByRole('button', { name: /submit/i }));
+
+    await waitFor(() =>
+      expect(office.replyQuestion).toHaveBeenCalledWith('ses_1', 'que_2', [['4']]),
+    );
   });
 
   it('SKIP rejects the question', async () => {

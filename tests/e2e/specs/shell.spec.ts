@@ -516,6 +516,89 @@ test.describe('inline approvals', () => {
       })
       .toBe(true);
   });
+
+  test('permission and question for other sessions stack without overlap and both reply', async ({
+    office,
+  }) => {
+    const { page } = office;
+    await openRootFromBubble(page);
+
+    await mockControl(page, '/__control/permission', {
+      sessionID: 'ses_alpha_child',
+      permission: 'edit',
+      patterns: ['src/App.tsx'],
+    });
+    await mockControl(page, '/__control/question', {
+      sessionID: 'ses_alpha_legacy',
+      questions: [
+        {
+          question: 'Continue the legacy run?',
+          header: 'Legacy',
+          options: [
+            { label: 'Continue', description: 'Keep going' },
+            { label: 'Stop', description: 'Halt' },
+          ],
+          multiple: false,
+          custom: false,
+        },
+      ],
+    });
+
+    const permissionCard = page.getByTestId('permission-toast');
+    const questionCard = page.getByTestId('question-toast');
+    await expect(permissionCard).toBeVisible();
+    await expect(questionCard).toBeVisible();
+
+    const permissionBox = await permissionCard.boundingBox();
+    const questionBox = await questionCard.boundingBox();
+    expect(permissionBox).not.toBeNull();
+    expect(questionBox).not.toBeNull();
+    expect(permissionBox!.y + permissionBox!.height).toBeLessThanOrEqual(questionBox!.y + 1);
+
+    // Both controls are independently clickable while both cards are shown.
+    await questionCard.getByRole('button', { name: 'Continue' }).click();
+    await page.getByTestId('question-submit').click();
+    await expect(questionCard).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const replies = (await mockState(page)).replies as StoredReply[];
+        return replies.filter((reply) => reply.kind === 'question').at(-1)?.answers;
+      })
+      .toEqual([['Continue']]);
+
+    await permissionCard.getByTestId('permission-allow').click();
+    await expect(permissionCard).toHaveCount(0);
+    await expect
+      .poll(async () => ((await mockState(page)).replies.at(-1) as StoredReply | undefined)?.response)
+      .toBe('once');
+  });
+
+  test('background approval stays clickable while another session is maximized', async ({
+    office,
+  }) => {
+    const { page } = office;
+    await openRootFromBubble(page);
+
+    await terminal(page).getByTestId('terminal-maximize').click();
+    await expect(terminal(page).getByTestId('terminal-maximize')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    await mockControl(page, '/__control/permission', {
+      sessionID: 'ses_alpha_child',
+      permission: 'bash',
+      patterns: ['rm -rf dist'],
+    });
+
+    const background = page.getByTestId('permission-toast');
+    await expect(background).toBeVisible();
+    await background.getByTestId('permission-allow').click();
+    await expect(background).toHaveCount(0);
+    await expect
+      .poll(async () => ((await mockState(page)).replies.at(-1) as StoredReply | undefined)?.response)
+      .toBe('once');
+  });
 });
 
 test.describe('assistant markdown hardening', () => {

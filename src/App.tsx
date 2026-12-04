@@ -81,7 +81,17 @@ export default function App() {
     [sessions, office?.workspace, busySessions],
   );
 
-  const agentCount = useMemo(() => agents.filter((agent) => !agent.hidden).length, [agents]);
+  // Keep the room header and sidebar in sync: non-hidden configured agents
+  // plus any agent referenced by a live in-workspace session.
+  const agentCount = useMemo(() => {
+    const names = new Set(agents.filter((agent) => !agent.hidden).map((agent) => agent.name));
+    for (const session of sessions) {
+      if (session.time?.archived) continue;
+      if (!sessionInWorkspace(session, office?.workspace)) continue;
+      if (session.agent) names.add(session.agent);
+    }
+    return names.size;
+  }, [agents, sessions, office?.workspace]);
   const sessionsLive = sceneSessionIds(scene).length;
 
   /**
@@ -247,8 +257,10 @@ export default function App() {
         </main>
       </div>
 
-      <PermissionToasts />
-      <QuestionToasts />
+      <div className="os-approval-layer">
+        <PermissionToasts />
+        <QuestionToasts />
+      </div>
       {configOpen && <ConfigModal onClose={closeConfig} />}
 
       {toast && (

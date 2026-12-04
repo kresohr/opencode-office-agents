@@ -1158,6 +1158,12 @@ textarea {
   min-height: 100%;
 }
 
+.os-room-frame.is-collapsed {
+  flex: 0 0 auto;
+  height: 52px;
+  min-height: 52px;
+}
+
 .os-room-frame.is-collapsed .os-room-stage {
   visibility: hidden;
 }
@@ -2606,14 +2612,32 @@ textarea {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.015)), var(--os-surface);
 }
 
-.os-approval-toast {
+.os-approval-layer {
   position: fixed;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 80;
-  width: min(540px, calc(100vw - 36px));
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: 10px;
+  pointer-events: none;
+  padding: 24px;
+  overflow-y: auto;
+}
+
+.os-approval-layer > * {
+  pointer-events: auto;
+}
+
+.os-approval-toast {
+  position: relative;
+  left: auto;
+  top: auto;
+  transform: none;
+  width: min(560px, 100%);
   max-height: calc(100vh - 48px);
+  margin: 0 auto;
   overflow-y: auto;
   padding: 12px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(0, 0, 0, 0.35);
@@ -2692,6 +2716,8 @@ textarea {
   border: 1px solid var(--os-line);
   border-radius: 4px;
   padding: 2px 6px;
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 
 .os-approval-actions {

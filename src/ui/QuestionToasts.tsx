@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useStore } from '../state/store';
 import { agentLabel } from '../lib/format';
 import { Icon } from './Icon';
@@ -14,6 +14,11 @@ export function QuestionToasts() {
   const current = questions[0];
   const [selections, setSelections] = useState<Record<number, string[]>>({});
   const [customText, setCustomText] = useState<Record<number, string>>({});
+
+  useEffect(() => {
+    setSelections({});
+    setCustomText({});
+  }, [current?.id]);
 
   if (!current) return null;
   if (selectedSession && logsOpen && current.sessionID === selectedSession) return null;

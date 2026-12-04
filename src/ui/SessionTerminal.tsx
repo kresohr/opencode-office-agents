@@ -229,8 +229,13 @@ export function SessionTerminal({ isTop = true }: Props) {
   };
 
   const availableHeight = () => {
-    const viewport = sectionRef.current?.parentElement?.clientHeight ?? 0;
-    return Math.max(MIN_TERMINAL_HEIGHT, viewport > 0 ? viewport : window.innerHeight);
+    // Clamp against the whole main content area, not the thin dock wrapper,
+    // so keyboard resizing cannot grow past the visible terminal area.
+    const section = sectionRef.current;
+    const mainHeight = section?.closest('.os-main')?.clientHeight ?? 0;
+    const parentHeight = section?.parentElement?.clientHeight ?? 0;
+    const viewport = mainHeight > 0 ? mainHeight : parentHeight > 0 ? parentHeight : window.innerHeight;
+    return Math.max(MIN_TERMINAL_HEIGHT, viewport);
   };
 
   const clampHeight = (height: number) =>
@@ -248,6 +253,7 @@ export function SessionTerminal({ isTop = true }: Props) {
     if (!el) return;
     e.preventDefault();
     e.currentTarget.focus();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
     const startHeight = el.getBoundingClientRect().height || currentHeight();
     dragRef.current = { startY: e.clientY, startHeight };
     setPanelHeight(clampHeight(startHeight));
@@ -285,10 +291,12 @@ export function SessionTerminal({ isTop = true }: Props) {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onEnd);
     window.addEventListener('pointercancel', onEnd);
+    window.addEventListener('blur', onEnd);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onEnd);
       window.removeEventListener('pointercancel', onEnd);
+      window.removeEventListener('blur', onEnd);
     };
   }, [resizing]);
 
@@ -327,7 +335,21 @@ export function SessionTerminal({ isTop = true }: Props) {
   if (!sessionId || !logsOpen) return null;
 
   const copyTranscript = async () => {
-    const text = bodyRef.current?.innerText ?? '';
+    const body = bodyRef.current;
+    let text = '';
+    if (body) {
+      // Clone off-screen (not detached) so innerText reflects rendered text,
+      // and strip approval UI the user does not expect in a transcript copy.
+      const clone = body.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll('.os-inline-approvals').forEach((node) => node.remove());
+      clone.style.position = 'fixed';
+      clone.style.left = '-10000px';
+      clone.style.top = '0';
+      clone.style.width = `${body.clientWidth}px`;
+      document.body.appendChild(clone);
+      text = clone.innerText;
+      clone.remove();
+    }
     try {
       if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
       await navigator.clipboard.writeText(text);
