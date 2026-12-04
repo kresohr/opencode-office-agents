@@ -1,29 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TopBar } from './ui/TopBar';
 import { OfficeCanvas, sceneToScreen, sceneView } from './ui/OfficeCanvas';
 import { BottomConsole } from './ui/BottomConsole';
 import { SessionTerminal } from './ui/SessionTerminal';
 import { PermissionToasts } from './ui/PermissionToasts';
-import { QuestionToasts } from './ui/QuestionToasts';
 import { SessionTabs } from './ui/SessionTabs';
 import { ConfigModal } from './ui/ConfigModal';
+import { IconRail, type RailView } from './ui/IconRail';
+import { Sidebar, type SidebarSection } from './ui/Sidebar';
+import { RoomPanel } from './ui/RoomPanel';
+import { AgentBubble, type AgentBubbleData, type BubbleIcon } from './ui/AgentBubble';
 import { useStore } from './state/store';
-import { agentLabel, newestPart, resolveModelName, summarizePart } from './lib/format';
+import { agentLabel, newestPart, resolveModelName, sessionInWorkspace, summarizePart } from './lib/format';
 import { buildScene, sceneSessionIds } from './lib/scene';
-import { asset } from './lib/assets';
 
-const ICONS = {
-  alert: asset('sprites/icons/alert.png'),
-  question: asset('sprites/icons/question.png'),
-  check: asset('sprites/icons/check.png'),
-  cross: asset('sprites/icons/cross.png'),
-  dots: asset('sprites/icons/dots.png'),
-  chat: asset('sprites/icons/chat.png'),
-} as const;
-
-type IconKey = keyof typeof ICONS;
-
-function iconFor(permission: boolean, part: ReturnType<typeof newestPart>): IconKey | null {
+function iconFor(permission: boolean, part: ReturnType<typeof newestPart>): BubbleIcon | null {
   if (permission) return 'alert';
   if (!part) return null;
   if (part.type === 'tool') {
@@ -49,13 +40,21 @@ export default function App() {
   const providers = useStore((s) => s.providers);
   const storeModel = useStore((s) => s.model);
   const agents = useStore((s) => s.agents);
+  const openTabs = useStore((s) => s.openTabs);
+  const logsOpen = useStore((s) => s.logsOpen);
   const toast = useStore((s) => s.toast);
   const retryServer = useStore((s) => s.retryServer);
   const prefetchMessages = useStore((s) => s.prefetchMessages);
   const openSession = useStore((s) => s.openSession);
+  const historyOpen = useStore((s) => s.historyOpen);
+  const toggleHistory = useStore((s) => s.toggleHistory);
+  const closeHistory = useStore((s) => s.closeHistory);
 
   const [configOpen, setConfigOpen] = useState(false);
   const [viewTick, setViewTick] = useState(0);
+  const [activeRail, setActiveRail] = useState<RailView>('room');
+  const [sideFocus, setSideFocus] = useState<{ section: SidebarSection; tick: number } | null>(null);
+  const focusSeq = useRef(0);
 
   const onViewChange = useCallback(() => setViewTick((tick) => tick + 1), []);
 
@@ -70,12 +69,36 @@ export default function App() {
     void prefetchMessages(sceneSessionKey.split(','));
   }, [sceneSessionKey, office?.status, prefetchMessages]);
 
+  const busyCount = useMemo(
+    () =>
+      sessions.filter(
+        (session) =>
+          !session.time?.archived &&
+          sessionInWorkspace(session, office?.workspace) &&
+          Boolean(busySessions[session.id]),
+      ).length,
+    [sessions, office?.workspace, busySessions],
+  );
+
+  // Keep the room header and sidebar in sync: non-hidden configured agents
+  // plus any agent referenced by a live in-workspace session.
+  const agentCount = useMemo(() => {
+    const names = new Set(agents.filter((agent) => !agent.hidden).map((agent) => agent.name));
+    for (const session of sessions) {
+      if (session.time?.archived) continue;
+      if (!sessionInWorkspace(session, office?.workspace)) continue;
+      if (session.agent) names.add(session.agent);
+    }
+    return names.size;
+  }, [agents, sessions, office?.workspace]);
+  const sessionsLive = sceneSessionIds(scene).length;
+
   /**
    * The orchestrator is one of the two humans baked into the room plate, so it
    * needs a single HTML bubble above its head. Robots draw their own labels on
-   * the canvas while they move.
+   * the canvas.
    */
-  const orchestratorBubble = useMemo(() => {
+  const orchestratorBubble = useMemo<AgentBubbleData | null>(() => {
     const item = scene.orchestrator;
     if (!item) return null;
     void viewTick;
@@ -83,9 +106,8 @@ export default function App() {
     const session = item.session;
     const part = newestPart(messages[session.id]);
     const point = sceneToScreen(item.x, item.y);
-    const permission = permissions.some((p) => p.sessionID === session.id);
+    const permission = permissions.some((item) => item.sessionID === session.id);
     const working = Boolean(busySessions[session.id]);
-
     const modelName = resolveModelName(session, agents, providers, storeModel);
 
     const candidates = [session, ...scene.robots.flatMap((robot) => (robot.session ? [robot.session] : []))];
@@ -112,103 +134,132 @@ export default function App() {
     };
   }, [scene, messages, permissions, busySessions, agents, providers, storeModel, viewTick]);
 
+  const focusRoom = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      document.getElementById('os-room')?.focus();
+    });
+  }, []);
+
+  const handleRail = useCallback(
+    (view: RailView) => {
+      setActiveRail(view);
+      if (view !== 'files' && historyOpen) closeHistory();
+      if (view === 'room') {
+        focusRoom();
+        return;
+      }
+      if (view === 'sessions' || view === 'agents') {
+        focusSeq.current += 1;
+        setSideFocus({ section: view, tick: focusSeq.current });
+        return;
+      }
+      if (view === 'files') {
+        if (useStore.getState().historyOpen) {
+          closeHistory();
+          setActiveRail('room');
+        } else {
+          toggleHistory();
+        }
+        return;
+      }
+      setConfigOpen(true);
+    },
+    [focusRoom, historyOpen, closeHistory, toggleHistory],
+  );
+
+  const openConfig = useCallback(() => {
+    setActiveRail('settings');
+    setConfigOpen(true);
+  }, []);
+
+  const closeConfig = useCallback(() => {
+    setConfigOpen(false);
+    setActiveRail('room');
+  }, []);
+
+  useEffect(() => {
+    if (historyOpen) {
+      setActiveRail('files');
+      return;
+    }
+    if (activeRail === 'files') setActiveRail('room');
+  }, [historyOpen, activeRail]);
+
   const status = office?.status;
   const showBoot = !hasBridge || !ready || status !== 'active';
+  const showDock = openTabs.length > 0 || Boolean(logsOpen && selectedSession);
 
   return (
-    <div className="app-shell">
-      <TopBar onOpenConfig={() => setConfigOpen(true)} />
+    <div className="os-shell">
+      <TopBar onOpenConfig={openConfig} />
 
-      <main className="office-viewport">
-        {hasBridge && <OfficeCanvas onViewChange={onViewChange} />}
+      <div className="os-body">
+        <IconRail active={activeRail} onSelect={handleRail} />
+        <Sidebar focusSection={sideFocus?.section} focusTick={sideFocus?.tick} />
 
-        {orchestratorBubble && (
-          <button
-            type="button"
-            className={`bubble ${orchestratorBubble.icon === 'alert' ? 'is-alert' : ''} ${orchestratorBubble.working ? 'is-working' : 'is-idle'}`}
-            data-testid="bubble"
-            data-session-id={orchestratorBubble.sessionId}
-            data-working={orchestratorBubble.working ? 'true' : 'false'}
-            data-variant={orchestratorBubble.variant}
-            onClick={() => openSession(orchestratorBubble.sessionId)}
-            aria-label={`Open ${orchestratorBubble.name} session`}
-            style={{ left: orchestratorBubble.x, top: orchestratorBubble.y }}
-          >
-            <span className="grow" style={{ minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-              <span className="bubble-name">{orchestratorBubble.name}</span>
-              {orchestratorBubble.model && (
-                <span className="bubble-model" style={{ fontSize: 9, opacity: 0.8 }}>
-                  {orchestratorBubble.model}
-                </span>
-              )}
-              {orchestratorBubble.latest && (
-                <span className="bubble-latest" data-testid="bubble-latest" style={{ display: 'block' }}>
-                  <span className="bubble-latest-dot" aria-hidden="true" />
-                  Latest active
-                </span>
-              )}
-              {orchestratorBubble.working && (
-                <span className="bubble-text" title={orchestratorBubble.text}>
-                  {orchestratorBubble.text}
-                </span>
-              )}
-            </span>
-            {orchestratorBubble.icon && (
-              <span
-                className={`bubble-icon ${orchestratorBubble.working ? '' : 'bubble-chat'}`}
-                data-testid="bubble-icon"
-                style={{ backgroundImage: `url(${ICONS[orchestratorBubble.icon]})` }}
-                aria-hidden="true"
-              />
+        <main className="os-main">
+          <RoomPanel working={busyCount} sessionsLive={sessionsLive} agents={agentCount}>
+            {hasBridge && <OfficeCanvas onViewChange={onViewChange} />}
+
+            {orchestratorBubble && <AgentBubble data={orchestratorBubble} onOpen={openSession} />}
+
+            {showBoot && (
+              <div className="boot-overlay" data-testid="boot-overlay">
+                <div className="boot-card">
+                  {!hasBridge ? (
+                    <>
+                      <h1>BRIDGE UNAVAILABLE</h1>
+                      <p>Run this inside the Electron app. The preload bridge (window.office) was not found.</p>
+                    </>
+                  ) : status === 'active' && !ready ? (
+                    <>
+                      <h1>SYNCING OFFICE<span className="boot-dots" /></h1>
+                      <p>Loading agents, models and sessions.</p>
+                      <div className="boot-bar"><div /></div>
+                    </>
+                  ) : status === 'starting' || !status ? (
+                    <>
+                      <h1>BOOTING LOCAL OPENCODE SERVER<span className="boot-dots" /></h1>
+                      <p>{office?.workspace || 'Preparing workspace…'}</p>
+                      <div className="boot-bar"><div /></div>
+                    </>
+                  ) : (
+                    <>
+                      <h1>SERVER DISCONNECTED</h1>
+                      <p style={{ marginBottom: 14 }}>
+                        {office?.error || 'The local OpenCode server is not responding.'}
+                      </p>
+                      <button
+                        type="button"
+                        className="btn btn-amber"
+                        data-testid="retry-button"
+                        onClick={() => void retryServer()}
+                        aria-label="Retry server connection"
+                      >
+                        Retry
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
             )}
-            {orchestratorBubble.working && (
-              <span className="pixel-spinner" data-testid="bubble-spinner" aria-hidden="true" />
-            )}
-          </button>
-        )}
+          </RoomPanel>
 
-        {showBoot && (
-          <div className="boot-overlay" data-testid="boot-overlay">
-            <div className="boot-card">
-              {!hasBridge ? (
-                <>
-                  <h1>BRIDGE UNAVAILABLE</h1>
-                  <p>Run this inside the Electron app. The preload bridge (window.office) was not found.</p>
-                </>
-              ) : status === 'active' && !ready ? (
-                <>
-                  <h1>SYNCING OFFICE<span className="boot-dots" /></h1>
-                  <p>Loading agents, models and sessions.</p>
-                  <div className="boot-bar"><div /></div>
-                </>
-              ) : status === 'starting' || !status ? (
-                <>
-                  <h1>BOOTING LOCAL OPENCODE SERVER<span className="boot-dots" /></h1>
-                  <p>{office?.workspace || 'Preparing workspace…'}</p>
-                  <div className="boot-bar"><div /></div>
-                </>
-              ) : (
-                <>
-                  <h1>SERVER DISCONNECTED</h1>
-                  <p style={{ marginBottom: 14 }}>{office?.error || 'The local OpenCode server is not responding.'}</p>
-                  <button type="button" className="btn btn-amber" data-testid="retry-button" onClick={() => void retryServer()} aria-label="Retry server connection">
-                    RETRY
-                  </button>
-                </>
-              )}
+          <BottomConsole />
+
+          {showDock && (
+            <div className="os-dock">
+              <SessionTabs />
+              <SessionTerminal isTop={!configOpen && permissions.length === 0} />
             </div>
-          </div>
-        )}
+          )}
+        </main>
+      </div>
 
-        <SessionTerminal isTop={!configOpen && permissions.length === 0} />
-      </main>
-
-      <BottomConsole />
-
-      <PermissionToasts />
-      <QuestionToasts />
-      <SessionTabs />
-      {configOpen && <ConfigModal onClose={() => setConfigOpen(false)} />}
+      <div className="os-approval-layer">
+        <PermissionToasts />
+      </div>
+      {configOpen && <ConfigModal onClose={closeConfig} />}
 
       {toast && (
         <div className={`toast ${toast.tone}`} data-testid="toast" role="status" key={toast.id}>

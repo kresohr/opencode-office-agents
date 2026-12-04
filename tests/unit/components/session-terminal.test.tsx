@@ -16,6 +16,8 @@ vi.mock('../../../src/lib/office', () => ({
   onState: vi.fn(),
   prompt: vi.fn(),
   replyPermission: vi.fn(),
+  replyQuestion: vi.fn(),
+  rejectQuestion: vi.fn(),
   request: vi.fn(),
   restartServer: vi.fn(),
   pickWorkspace: vi.fn(),
@@ -60,6 +62,10 @@ beforeEach(() => {
   vi.mocked(office.listMessages).mockReset();
   vi.mocked(office.listMessages).mockResolvedValue([]);
   vi.mocked(office.abortSession).mockResolvedValue(undefined);
+  vi.mocked(office.replyQuestion).mockReset();
+  vi.mocked(office.replyQuestion).mockResolvedValue(undefined);
+  vi.mocked(office.rejectQuestion).mockReset();
+  vi.mocked(office.rejectQuestion).mockResolvedValue(undefined);
   window.localStorage.clear();
   useStore.setState({
     office: { status: 'active', serverUrl: 'http://x', workspace: '/ws', port: 1 },
@@ -67,6 +73,7 @@ beforeEach(() => {
     selectedSession: 'ses_1',
     messages: { ses_1: messages },
     permissions: [],
+    questions: [],
     logsOpen: true,
     toast: null,
   });
@@ -147,6 +154,102 @@ describe('SessionTerminal', () => {
     expect(toggle).toHaveAttribute('aria-pressed', 'true');
     await user.click(toggle);
     expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('renders a pending question inline with a strong highlight', () => {
+    useStore.setState({
+      questions: [
+        {
+          id: 'que_1',
+          sessionID: 'ses_1',
+          questions: [
+            {
+              question: 'What is 1 + 1?',
+              header: 'Math',
+              options: [
+                { label: '1', description: 'One' },
+                { label: '2', description: 'Two' },
+              ],
+              custom: true,
+            },
+          ],
+        },
+      ],
+    });
+    render(<SessionTerminal />);
+
+    const card = screen.getByTestId('inline-question');
+    expect(card).toBeInTheDocument();
+    expect(screen.getByText('Question from Oracle')).toBeInTheDocument();
+    expect(screen.getByText('Needs your answer')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '2' })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/type your own answer/i)).toBeInTheDocument();
+    expect(screen.getByTestId('terminal-question-pill')).toBeInTheDocument();
+    expect(screen.queryByTestId(['question', 'toast'].join('-'))).not.toBeInTheDocument();
+  });
+
+  it('submits the selected inline answer and removes the question', async () => {
+    useStore.setState({
+      questions: [
+        {
+          id: 'que_1',
+          sessionID: 'ses_1',
+          questions: [
+            {
+              question: 'What is 1 + 1?',
+              header: 'Math',
+              options: [
+                { label: '1', description: 'One' },
+                { label: '2', description: 'Two' },
+              ],
+              custom: false,
+            },
+          ],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<SessionTerminal />);
+
+    await user.click(screen.getByRole('button', { name: '2' }));
+    await user.click(screen.getByTestId('inline-question-submit'));
+
+    await waitFor(() =>
+      expect(office.replyQuestion).toHaveBeenCalledWith('ses_1', 'que_1', [['2']]),
+    );
+    expect(useStore.getState().questions).toHaveLength(0);
+    expect(screen.queryByTestId('inline-question')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('terminal-question-pill')).not.toBeInTheDocument();
+  });
+
+  it('skips the inline question and removes it', async () => {
+    useStore.setState({
+      questions: [
+        {
+          id: 'que_1',
+          sessionID: 'ses_1',
+          questions: [
+            {
+              question: 'What is 1 + 1?',
+              header: 'Math',
+              options: [
+                { label: '1', description: 'One' },
+                { label: '2', description: 'Two' },
+              ],
+              custom: false,
+            },
+          ],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<SessionTerminal />);
+
+    await user.click(screen.getByTestId('inline-question-reject'));
+
+    await waitFor(() => expect(office.rejectQuestion).toHaveBeenCalledWith('ses_1', 'que_1'));
+    expect(useStore.getState().questions).toHaveLength(0);
+    expect(screen.queryByTestId('inline-question')).not.toBeInTheDocument();
   });
 
   it('maximizes and restores the terminal', async () => {

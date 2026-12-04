@@ -75,6 +75,7 @@ beforeEach(async () => {
     messages: {},
     busySessions: {},
     permissions: [],
+    questions: [],
     autoApprove: false,
     mode: '',
     model: null,
@@ -574,6 +575,65 @@ describe('permissions', () => {
     expect(office.replyPermission).toHaveBeenCalledWith('ses_a', 'per_2', 'always');
     expect(store.getState().permissions).toHaveLength(0);
     expect(store.getState().autoApprove).toBe(true);
+  });
+});
+
+describe('questions', () => {
+  const question = (id = 'que_1', sessionID = 'ses_a') => ({
+    id,
+    sessionID,
+    questions: [
+      {
+        question: 'Continue?',
+        header: 'Confirm',
+        options: [{ label: 'Yes', description: 'Continue' }],
+      },
+    ],
+  });
+
+  it('opens the question session when nothing is selected', () => {
+    store.setState({
+      office: active(WS_A),
+      sessions: [session('ses_a')],
+      selectedSession: null,
+      openTabs: [],
+      logsOpen: false,
+    });
+
+    store.getState().setQuestion(question());
+
+    expect(store.getState().questions).toHaveLength(1);
+    expect(store.getState().selectedSession).toBe('ses_a');
+    expect(store.getState().openTabs).toContain('ses_a');
+    expect(store.getState().logsOpen).toBe(true);
+  });
+
+  it('forces the terminal open when the question belongs to the selected session', () => {
+    store.setState({
+      office: active(WS_A),
+      sessions: [session('ses_a')],
+      selectedSession: 'ses_a',
+      logsOpen: false,
+    });
+
+    store.getState().setQuestion(question());
+
+    expect(store.getState().selectedSession).toBe('ses_a');
+    expect(store.getState().logsOpen).toBe(true);
+  });
+
+  it('does not steal focus from a different selected session', () => {
+    store.setState({
+      office: active(WS_A),
+      sessions: [session('ses_a'), session('ses_b')],
+      selectedSession: 'ses_b',
+      logsOpen: true,
+    });
+
+    store.getState().setQuestion(question('que_1', 'ses_a'));
+
+    expect(store.getState().selectedSession).toBe('ses_b');
+    expect(store.getState().questions).toHaveLength(1);
   });
 });
 

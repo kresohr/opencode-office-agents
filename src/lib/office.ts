@@ -88,17 +88,19 @@ export async function replyQuestion(
   requestID: string,
   answers: string[][],
 ): Promise<void> {
+  void sessionID;
   await request(
     'POST',
-    `/session/${encodeURIComponent(sessionID)}/question/${encodeURIComponent(requestID)}/reply`,
+    `/question/${encodeURIComponent(requestID)}/reply`,
     { answers },
   );
 }
 
 export async function rejectQuestion(sessionID: string, requestID: string): Promise<void> {
+  void sessionID;
   await request(
     'POST',
-    `/session/${encodeURIComponent(sessionID)}/question/${encodeURIComponent(requestID)}/reject`,
+    `/question/${encodeURIComponent(requestID)}/reject`,
   );
 }
 

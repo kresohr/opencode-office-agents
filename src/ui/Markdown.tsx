@@ -20,6 +20,7 @@ const RE_QUOTE = /^\s*>\s?(.*)$/;
 const RE_UL = /^(\s*)([-*+])\s+(.*)$/;
 const RE_OL = /^(\s*)(\d+)[.)]\s+(.*)$/;
 const RE_ESCAPABLE = /[\\`*_{}[\]()#+\-.!~>]/;
+const RE_TABLE_SEPARATOR = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/;
 
 function countRun(text: string, start: number, char: string): number {
   let end = start;
@@ -128,6 +129,24 @@ function parseInline(text: string): ReactNode[] {
 
 function isBlank(line: string): boolean {
   return line.trim() === '';
+}
+
+function splitTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((cell) => cell.trim());
+}
+
+function tableAlignment(cell: string): 'left' | 'center' | 'right' | undefined {
+  const left = cell.startsWith(':');
+  const right = cell.endsWith(':');
+  if (left && right) return 'center';
+  if (right) return 'right';
+  if (left) return 'left';
+  return undefined;
 }
 
 function isBlockStart(line: string): boolean {
@@ -262,6 +281,53 @@ function parseBlocks(text: string): ReactNode[] {
         </ListTag>,
       );
       continue;
+    }
+
+    if (
+      line.includes('|') &&
+      index + 1 < lines.length &&
+      RE_TABLE_SEPARATOR.test(lines[index + 1])
+    ) {
+      const header = splitTableRow(line);
+      const separators = splitTableRow(lines[index + 1]);
+      if (header.length > 0 && header.length === separators.length) {
+        const alignments = separators.map(tableAlignment);
+        index += 2;
+        const rows: string[][] = [];
+        while (index < lines.length && !isBlank(lines[index]) && lines[index].includes('|')) {
+          const cells = splitTableRow(lines[index]);
+          if (cells.length !== header.length) break;
+          rows.push(cells);
+          index += 1;
+        }
+        blocks.push(
+          <div className="md-table-wrap" key={nextKey()}>
+            <table className="md-table">
+              <thead>
+                <tr>
+                  {header.map((cell, cellIndex) => (
+                    <th key={cellIndex} style={{ textAlign: alignments[cellIndex] }}>
+                      {parseInline(cell)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row, rowIndex) => (
+                  <tr key={rowIndex}>
+                    {row.map((cell, cellIndex) => (
+                      <td key={cellIndex} style={{ textAlign: alignments[cellIndex] }}>
+                        {parseInline(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>,
+        );
+        continue;
+      }
     }
 
     const paragraph: string[] = [line];
