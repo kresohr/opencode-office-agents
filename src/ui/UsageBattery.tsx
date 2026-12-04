@@ -29,7 +29,11 @@ function initialProvider(): UsageProvider {
   return 'opencode-go';
 }
 
-export function UsageBattery() {
+interface UsageBatteryProps {
+  testId?: string;
+}
+
+export function UsageBattery({ testId = 'usage-battery' }: UsageBatteryProps = {}) {
   const [provider, setProvider] = useState<UsageProvider>(initialProvider);
   const [result, setResult] = useState<UsageResult | null>(null);
 
@@ -96,7 +100,7 @@ export function UsageBattery() {
     <button
       type="button"
       className="usage-battery"
-      data-testid="usage-battery"
+      data-testid={testId}
       data-provider={provider}
       data-level={level}
       data-remaining={result?.remainingPercent ?? ''}

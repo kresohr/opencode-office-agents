@@ -11,6 +11,8 @@ import { agentLabel } from '../lib/format';
 import type { ChatMessage } from '../lib/office';
 import type { MessagePart } from '../shared/types';
 import { Markdown } from './Markdown';
+import { InlineApproval } from './InlineApproval';
+import { Icon } from './Icon';
 
 interface Props {
   isTop?: boolean;
@@ -50,67 +52,22 @@ function writeStoredFontSize(size: number): void {
   }
 }
 
-function WindowIcon({ kind }: { kind: 'minimize' | 'maximize' | 'restore' | 'close' }) {
-  const props = {
-    className: 'win-icon',
-    width: 15,
-    height: 15,
-    viewBox: '0 0 16 16',
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 2,
-    strokeLinecap: 'square' as const,
-    strokeLinejoin: 'miter' as const,
-    'aria-hidden': true,
-    focusable: false,
-  };
-  if (kind === 'minimize') {
-    return (
-      <svg {...props}>
-        <path d="M3 6l5 5 5-5" />
-        <path d="M3 13h10" opacity={0.5} />
-      </svg>
-    );
-  }
-  if (kind === 'maximize') {
-    return (
-      <svg {...props}>
-        <path d="M2 6V2h4" />
-        <path d="M14 6V2h-4" />
-        <path d="M2 10v4h4" />
-        <path d="M14 10v4h-4" />
-      </svg>
-    );
-  }
-  if (kind === 'restore') {
-    return (
-      <svg {...props}>
-        <path d="M6 2v4H2" />
-        <path d="M10 2v4h4" />
-        <path d="M6 14v-4H2" />
-        <path d="M10 14v-4h4" />
-      </svg>
-    );
-  }
-  return (
-    <svg {...props}>
-      <path d="M3 3l10 10" />
-      <path d="M13 3L3 13" />
-    </svg>
-  );
-}
-
 type ToolTone = 'running' | 'done' | 'error';
 
 function toolTone(status: string | undefined): { tone: ToolTone; label: string } {
   switch (status) {
     case 'completed':
-      return { tone: 'done', label: 'DONE' };
+      return { tone: 'done', label: 'Completed' };
     case 'error':
-      return { tone: 'error', label: 'ERROR' };
+      return { tone: 'error', label: 'Error' };
     default:
-      return { tone: 'running', label: 'RUNNING' };
+      return { tone: 'running', label: 'Running' };
   }
+}
+
+function initials(value: string): string {
+  const parts = value.replace(/[-_]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  return `${parts[0]?.[0] ?? ''}${parts[1]?.[0] ?? ''}`.toUpperCase() || 'OC';
 }
 
 function Thinking({ text }: { text: string }) {
@@ -118,9 +75,12 @@ function Thinking({ text }: { text: string }) {
   if (!trimmed) return null;
   const clipped = trimmed.length > THINKING_LIMIT ? `${trimmed.slice(0, THINKING_LIMIT)}…` : trimmed;
   return (
-    <div className="term-think">
-      <span className="term-think-label">◌ THINKING</span>
-      <span className="term-think-text">{clipped}</span>
+    <div className="os-thinking">
+      <span className="os-thinking-label">
+        <Icon name="sparkles" size={11} />
+        Thinking
+      </span>
+      <span className="os-thinking-text">{clipped}</span>
     </div>
   );
 }
@@ -138,13 +98,19 @@ function ToolCard({ part }: { part: MessagePart }) {
   const shown = lines.slice(0, TOOL_OUTPUT_LINES).map((line) => line.slice(0, TOOL_OUTPUT_COLS));
   const omitted = Math.max(0, lines.length - TOOL_OUTPUT_LINES);
   return (
-    <div className={`term-tool-card is-${tone}`}>
-      <div className="term-tool-top">
-        <span className="term-tool-cmd">{head}</span>
-        <span className={`term-chip is-${tone}`}>{label}</span>
+    <div className={`os-tool-card is-${tone}`}>
+      <div className="os-tool-head">
+        <span className="os-tool-icon" aria-hidden="true">
+          <Icon name="terminal" size={12} />
+        </span>
+        <span className="os-tool-cmd">{head}</span>
+        <span className={`os-tool-status is-${tone}`}>
+          {tone === 'running' ? <span className="os-tool-spinner" aria-hidden="true" /> : <Icon name={tone === 'done' ? 'check' : 'alert'} size={11} />}
+          {label}
+        </span>
       </div>
       {raw && (
-        <pre className="term-tool-out">
+        <pre className="os-tool-out">
           {shown.join('\n')}
           {omitted > 0 ? `\n… ${omitted} more line${omitted === 1 ? '' : 's'} omitted` : ''}
         </pre>
@@ -160,9 +126,9 @@ function PartView({ part, role }: { part: MessagePart; role: ChatMessage['role']
       if (!text.trim()) return null;
       // User input stays literal; assistant answers get read-only Markdown.
       if (role === 'user') {
-        return <div className="term-text is-user">{text}</div>;
+        return <div className="os-message-text is-user">{text}</div>;
       }
-      return <Markdown text={text} className="term-text term-markdown" />;
+      return <Markdown text={text} className="os-message-text os-markdown" />;
     }
     case 'reasoning':
     case 'thinking':
@@ -171,17 +137,26 @@ function PartView({ part, role }: { part: MessagePart; role: ChatMessage['role']
       return <ToolCard part={part} />;
     case 'file': {
       const filename = (part as { filename?: string }).filename ?? 'attachment';
-      return <div className="term-meta">[file] {filename}</div>;
+      return (
+        <div className="os-file-part">
+          <Icon name="paperclip" size={12} />
+          {filename}
+        </div>
+      );
     }
     case 'step-start':
-      return <div className="term-step"><span>STEP</span></div>;
+      return <div className="os-step"><span>Step</span></div>;
     case 'step-finish':
       return null;
     default: {
       if (typeof part.text === 'string' && part.text.trim()) {
-        return <div className={`term-text ${role === 'user' ? 'is-user' : ''}`}>{part.text.slice(0, 2000)}</div>;
+        return (
+          <div className={`os-message-text${role === 'user' ? ' is-user' : ''}`}>
+            {part.text.slice(0, 2000)}
+          </div>
+        );
       }
-      return <div className="term-meta">[{part.type}]</div>;
+      return <div className="os-message-meta">[{part.type}]</div>;
     }
   }
 }
@@ -197,14 +172,16 @@ function MessageBlock({ msg, agentName }: { msg: ChatMessage; agentName: string 
     return true;
   });
   if (!hasContent) return null;
-  const role = isUser ? 'YOU' : agentName;
+  const role = isUser ? 'You' : agentName;
   return (
-    <article className={`term-msg ${isUser ? 'term-msg-user' : 'term-msg-agent'}`}>
-      <header className="term-msg-head">
-        <span className="term-msg-role pixel">{role}</span>
-        <span className="term-msg-arrow" aria-hidden="true">▸</span>
-      </header>
-      <div className="term-msg-body">
+    <article className={`os-message${isUser ? ' is-user' : ' is-agent'}`}>
+      <span className={`os-message-avatar${isUser ? ' is-you' : ''}`} aria-hidden="true">
+        {initials(role)}
+      </span>
+      <div className="os-message-body">
+        <header className="os-message-head">
+          <span className="os-message-role">{role}</span>
+        </header>
         {parts.map((part) => (
           <PartView key={part.id} part={part} role={msg.role} />
         ))}
@@ -217,6 +194,7 @@ export function SessionTerminal({ isTop = true }: Props) {
   const sessionId = useStore((s) => s.selectedSession);
   const sessions = useStore((s) => s.sessions);
   const messages = useStore((s) => s.messages);
+  const busySessions = useStore((s) => s.busySessions);
   const providers = useStore((s) => s.providers);
   const storeModel = useStore((s) => s.model);
   const agents = useStore((s) => s.agents);
@@ -362,9 +340,11 @@ export function SessionTerminal({ isTop = true }: Props) {
   };
 
   const title = `ACTIVE SESSION: ${agentLabel(session)}`;
-  const busy = list.some((m) =>
-    (m.parts ?? []).some((p) => p.type === 'tool' && p.state && (p.state.status === 'running' || p.state.status === 'pending')),
-  );
+  const busy =
+    Boolean(sessionId && busySessions[sessionId]) ||
+    list.some((m) =>
+      (m.parts ?? []).some((p) => p.type === 'tool' && p.state && (p.state.status === 'running' || p.state.status === 'pending')),
+    );
 
   // Context occupancy is the token footprint of the most recent assistant turn
   // (prompt + cache read + generated), which is what fills the model window.
@@ -396,14 +376,14 @@ export function SessionTerminal({ isTop = true }: Props) {
   return (
     <section
       ref={sectionRef}
-      className={`session-logs${maximized ? ' is-maximized' : ''}${resizing ? ' is-resizing' : ''}`}
+      className={`os-terminal${maximized ? ' is-maximized' : ''}${resizing ? ' is-resizing' : ''}`}
       data-testid="terminal"
       aria-label={title}
       style={!maximized && panelHeight != null ? { height: panelHeight } : undefined}
     >
       {!maximized && (
         <div
-          className="session-logs-resize"
+          className="os-terminal-resize"
           data-testid="terminal-resize"
           role="separator"
           aria-orientation="horizontal"
@@ -412,118 +392,145 @@ export function SessionTerminal({ isTop = true }: Props) {
           onPointerDown={beginResize}
           onKeyDown={resizeByKey}
         >
-          <span aria-hidden="true">▁▁▁</span>
+          <span aria-hidden="true" />
         </div>
       )}
-      <div className="session-logs-head">
-        <span aria-hidden="true">▤</span>
-        <span className="ellipsis" style={{ maxWidth: 300 }}>{title}</span>
-        <span className="spacer" />
-        <span className="session-logs-model pixel">model: {modelName ?? 'default'}</span>
-        {busy && <span className="led-live" aria-label="Session live"><span className="dot" />LIVE</span>}
-        <button
-          type="button"
-          data-testid="terminal-font-dec"
-          onClick={() => changeFontSize(-1)}
-          aria-label="Decrease font size"
-          title="Decrease font size"
-          className="session-logs-font"
-        >
-          −
-        </button>
-        <button
-          type="button"
-          data-testid="terminal-font-inc"
-          onClick={() => changeFontSize(1)}
-          aria-label="Increase font size"
-          title="Increase font size"
-          className="session-logs-font"
-        >
-          +
-        </button>
-        <button
-          type="button"
-          className="win-btn"
-          data-testid="terminal-collapse"
-          onClick={() => {
-            setMaximized(false);
-            setLogsOpen(false);
-          }}
-          aria-label="Collapse terminal"
-          title="Collapse"
-        >
-          <WindowIcon kind="minimize" />
-        </button>
-        <button
-          type="button"
-          className="win-btn"
-          data-testid="terminal-maximize"
-          aria-pressed={maximized}
-          onClick={() => setMaximized((m) => !m)}
-          aria-label={maximized ? 'Restore terminal' : 'Maximize terminal'}
-          title={maximized ? 'Restore terminal' : 'Maximize terminal'}
-        >
-          <WindowIcon kind={maximized ? 'restore' : 'maximize'} />
-        </button>
-        <button
-          type="button"
-          className="win-btn close"
-          data-testid="terminal-close"
-          onClick={() => {
-            setMaximized(false);
-            closeSession();
-          }}
-          aria-label="Close session terminal"
-          title="Close"
-        >
-          <WindowIcon kind="close" />
-        </button>
-      </div>
 
-      <div ref={bodyRef} className="terminal-body session-logs-body scanlines" style={{ fontSize }} role="log" aria-live="polite">
-        {list.length === 0 && <div className="term-empty">waiting for output…</div>}
+      <header className="os-terminal-head">
+        <span className={`os-terminal-avatar${busy ? ' is-live' : ''}`} aria-hidden="true">
+          {initials(agentLabel(session))}
+        </span>
+        <div className="os-terminal-heading">
+          <span className="os-terminal-title">{session?.title || agentLabel(session)}</span>
+          <span className="os-terminal-meta">
+            <span>Active session: {agentLabel(session)}</span>
+            {modelName && <span>{modelName}</span>}
+            {busy && (
+              <span className="os-terminal-live">
+                <span className="os-dot is-live" />
+                Live
+              </span>
+            )}
+          </span>
+        </div>
+        <div className="os-terminal-actions">
+          <button
+            type="button"
+            data-testid="terminal-font-dec"
+            onClick={() => changeFontSize(-1)}
+            aria-label="Decrease font size"
+            title="Decrease font size"
+            className="os-terminal-font"
+          >
+            A−
+          </button>
+          <button
+            type="button"
+            data-testid="terminal-font-inc"
+            onClick={() => changeFontSize(1)}
+            aria-label="Increase font size"
+            title="Increase font size"
+            className="os-terminal-font"
+          >
+            A+
+          </button>
+          <button
+            type="button"
+            className="os-terminal-win"
+            data-testid="terminal-collapse"
+            onClick={() => {
+              setMaximized(false);
+              setLogsOpen(false);
+            }}
+            aria-label="Collapse terminal"
+            title="Collapse"
+          >
+            <Icon name="minimize" size={14} />
+          </button>
+          <button
+            type="button"
+            className="os-terminal-win"
+            data-testid="terminal-maximize"
+            aria-pressed={maximized}
+            onClick={() => setMaximized((value) => !value)}
+            aria-label={maximized ? 'Restore terminal' : 'Maximize terminal'}
+            title={maximized ? 'Restore terminal' : 'Maximize terminal'}
+          >
+            <Icon name={maximized ? 'restore' : 'maximize'} size={14} />
+          </button>
+          <button
+            type="button"
+            className="os-terminal-win is-close"
+            data-testid="terminal-close"
+            onClick={() => {
+              setMaximized(false);
+              closeSession();
+            }}
+            aria-label="Close session terminal"
+            title="Close"
+          >
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      </header>
+
+      <div
+        ref={bodyRef}
+        className="os-terminal-body"
+        style={{ fontSize }}
+        role="log"
+        aria-live="polite"
+        aria-label={`${agentLabel(session)} transcript`}
+      >
+        <InlineApproval sessionId={sessionId} />
+        {list.length === 0 && <div className="os-terminal-empty">Waiting for output…</div>}
         {list.map((msg) => (
           <MessageBlock key={msg.id} msg={msg} agentName={agentLabel(session)} />
         ))}
-        {busy && <span className="term-ok">▌</span>}
+        {busy && <span className="os-terminal-caret" aria-hidden="true" />}
       </div>
 
-      <div className="session-logs-foot">
+      <footer className="os-terminal-foot">
         <button
           type="button"
-          className="btn btn-ghost"
+          className="os-terminal-footer-btn"
           data-testid="terminal-autoscroll"
           aria-pressed={follow}
-          onClick={() => setFollow((f) => !f)}
+          onClick={() => setFollow((value) => !value)}
           title="Toggle auto-scroll"
         >
-          {follow ? 'AUTO-SCROLL: ON' : 'AUTO-SCROLL: OFF'}
+          <span className={`os-mini-switch${follow ? ' is-on' : ''}`} aria-hidden="true">
+            <span />
+          </span>
+          Auto-scroll
         </button>
         <button
           type="button"
-          className={`btn btn-ghost copy-status ${copyState !== 'idle' ? `is-${copyState}` : ''}`}
+          className={`os-terminal-footer-btn${copyState !== 'idle' ? ` is-${copyState}` : ''}`}
           data-testid="terminal-copy"
           aria-label="Copy transcript"
           title="Copy visible transcript"
           onClick={() => void copyTranscript()}
         >
-          {copyState === 'copied' ? 'COPIED' : copyState === 'error' ? 'COPY FAILED' : 'COPY'}
+          <Icon name="files" size={12} />
+          {copyState === 'copied' ? 'Copied' : copyState === 'error' ? 'Copy failed' : 'Copy'}
         </button>
         <span
-          className="session-logs-context"
+          className="os-terminal-context"
           title={`${fmt(contextUsed)} in latest turn / ${fmt(cap)} model context window · ${fmt(billedTokens)} billed total · $${typeof session?.cost === 'number' ? session.cost.toFixed(3) : '0.000'}`}
         >
           <span
-            className="session-logs-dot"
-            style={{ background: `conic-gradient(var(--amber) ${deg}deg, rgba(255,179,71,0.2) ${deg}deg)` }}
+            className="os-terminal-context-dot"
+            style={{ background: `conic-gradient(var(--os-amber) ${deg}deg, rgba(240,180,94,0.16) ${deg}deg)` }}
             aria-hidden="true"
           />
-          {fmt(contextUsed)} / {fmt(cap)} ctx · ${typeof session?.cost === 'number' ? session.cost.toFixed(3) : '0.000'}
+          {fmt(contextUsed)} / {fmt(cap)} ctx
+          <span className="os-terminal-cost">${typeof session?.cost === 'number' ? session.cost.toFixed(3) : '0.000'}</span>
         </span>
-        <span className="spacer" />
+        <span className="os-terminal-flex" />
         <button
           type="button"
-          className="btn btn-red"
+          className="os-terminal-abort"
           data-testid="terminal-abort"
           aria-label="Abort this session"
           onClick={() => {
@@ -531,9 +538,10 @@ export function SessionTerminal({ isTop = true }: Props) {
             void abort(sessionId);
           }}
         >
-          ABORT
+          <Icon name="x" size={12} />
+          Abort
         </button>
-      </div>
+      </footer>
     </section>
   );
 }

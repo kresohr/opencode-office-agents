@@ -6,6 +6,7 @@ import {
   sessionInWorkspace,
 } from '../lib/format';
 import type { OpencodeSession } from '../lib/office';
+import { Icon } from './Icon';
 
 /** Compact token/cost hint; returns '' when the session has no usage yet. */
 function usageHint(session: OpencodeSession): string {
@@ -111,10 +112,16 @@ export function SessionHistory() {
     return () => clearTimeout(t);
   }, [historyOpen, refreshSessions]);
 
-  // Click outside closes.
+  // Click outside closes. Rail navigation is handled by the shell so the
+  // Files trigger can toggle the panel without a pointerdown race.
   useEffect(() => {
     if (!historyOpen) return;
     const onDown = (e: PointerEvent) => {
+      const path = e.composedPath?.() ?? [];
+      const fromRail = path.some(
+        (entry) => entry instanceof HTMLElement && Boolean(entry.dataset?.railView),
+      );
+      if (fromRail) return;
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) closeHistory();
     };
     document.addEventListener('pointerdown', onDown, true);
@@ -245,7 +252,9 @@ export function SessionHistory() {
         aria-expanded={historyOpen}
         onClick={toggleHistory}
       >
-        SESSIONS <span aria-hidden="true">▾</span>
+        <Icon name="history" size={13} />
+        Sessions
+        <Icon name="chevron-down" size={11} />
       </button>
 
       {historyOpen && (

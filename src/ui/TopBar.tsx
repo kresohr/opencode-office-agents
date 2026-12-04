@@ -2,22 +2,7 @@ import { useRef, useState } from 'react';
 import { useStore } from '../state/store';
 import { WorkspaceMenu } from './WorkspaceMenu';
 import { UsageBattery } from './UsageBattery';
-
-function PixelComputer() {
-  return (
-    <svg width="24" height="22" viewBox="0 0 24 22" role="presentation" aria-hidden="true" style={{ imageRendering: 'pixelated' }}>
-      <rect x="1" y="1" width="22" height="15" fill="#c9cfe0" />
-      <rect x="3" y="3" width="18" height="9" fill="#14161a" />
-      <rect x="4" y="4" width="7" height="1" fill="#7cff9b" />
-      <rect x="4" y="6" width="11" height="1" fill="#7cff9b" />
-      <rect x="4" y="8" width="5" height="1" fill="#7cff9b" />
-      <rect x="4" y="4" width="1" height="1" fill="#67e8f9" />
-      <rect x="7" y="17" width="10" height="2" fill="#8d94a8" />
-      <rect x="5" y="19" width="14" height="2" fill="#c9cfe0" />
-      <rect x="2" y="14" width="2" height="2" fill="#ffb347" />
-    </svg>
-  );
-}
+import { Icon } from './Icon';
 
 interface TopBarProps {
   onOpenConfig: () => void;
@@ -32,53 +17,76 @@ export function TopBar({ onOpenConfig }: TopBarProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   const statusText =
-    status === 'active' ? 'Automatic Active' : status === 'starting' ? 'Starting…' : status === 'error' ? 'Server Error' : 'Disconnected';
-  const statusClass = status === 'active' ? 'active' : status === 'starting' ? 'starting' : 'error';
+    status === 'active'
+      ? 'Automatic Active'
+      : status === 'starting'
+        ? 'Starting…'
+        : status === 'error'
+          ? 'Server Error'
+          : 'Disconnected';
+  const statusClass = status === 'active' ? 'is-active' : status === 'starting' ? 'is-starting' : 'is-error';
 
   return (
-    <header className="topbar">
-      <div className="app-badge">
-        <UsageBattery />
-        <PixelComputer />
-        <span>OpenCode Office OS v1.0</span>
+    <header className="os-topbar">
+      <div className="os-topbar-left">
+        <div className="os-brand">
+          <span className="os-brand-mark" aria-hidden="true">
+            <Icon name="room" size={14} />
+          </span>
+          <span className="os-brand-name">OpenCode Office OS v1.0</span>
+        </div>
+
+        <span className="os-topbar-divider" aria-hidden="true" />
+
+        <div className="os-workspace-wrap" ref={wrapRef}>
+          <button
+            type="button"
+            className="os-workspace-btn"
+            data-testid="workspace-button"
+            onClick={() => setMenuOpen((open) => !open)}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-label={`Workspace: ${workspace || 'none selected'}. Click to view recent workspaces.`}
+            title={workspace || 'Choose a workspace'}
+          >
+            <Icon name="folder" size={14} />
+            <span className="os-workspace-path">{workspace || 'Choose workspace…'}</span>
+            <Icon name="chevron-down" size={12} />
+          </button>
+          {menuOpen && <WorkspaceMenu containerRef={wrapRef} onClose={() => setMenuOpen(false)} />}
+        </div>
+
+        <span className="os-topbar-chip" title="This app runs against a local OpenCode server">
+          <span>Environment</span>
+          <b>Local</b>
+        </span>
       </div>
 
-      <div className="workspace-wrap" ref={wrapRef}>
+      <div className="os-topbar-right">
+        <UsageBattery />
         <button
           type="button"
-          className="workspace-btn"
-          data-testid="workspace-button"
-          onClick={() => setMenuOpen((open) => !open)}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          aria-label={`Workspace: ${workspace || 'none selected'}. Click to view recent workspaces.`}
-          title={workspace || 'Choose a workspace'}
+          className={`os-status-pill ${statusClass}`}
+          data-testid="topbar-status"
+          onClick={() => void retryServer()}
+          aria-label={`${statusText}. Click to retry the local server.`}
+          title={office?.error || 'Click to restart the OpenCode server'}
         >
-          <span aria-hidden="true">▣</span>
-          <span className="path">{workspace || 'Choose workspace…'}</span>
-          <span aria-hidden="true" style={{ color: 'var(--amber)' }}>
-            ▾
-          </span>
+          <span className="os-status-dot" aria-hidden="true" />
+          <span>{statusText}</span>
         </button>
-
-        {menuOpen && <WorkspaceMenu containerRef={wrapRef} onClose={() => setMenuOpen(false)} />}
+        <button
+          type="button"
+          className="os-settings-btn"
+          data-testid="config-button"
+          onClick={onOpenConfig}
+          aria-label="Open subagent configuration"
+          title="Open subagent configuration"
+        >
+          <Icon name="settings" size={14} />
+          <span>Sub-agents</span>
+        </button>
       </div>
-
-      <button
-        type="button"
-        className={`status-pill ${statusClass}`}
-        data-testid="topbar-status"
-        onClick={() => void retryServer()}
-        aria-label={`${statusText}. Click to retry the local server.`}
-        title={office?.error || 'Click to restart the OpenCode server'}
-      >
-        <span className="dot" aria-hidden="true" />
-        <span>{statusText}</span>
-      </button>
-
-      <button type="button" className="btn btn-ghost" data-testid="config-button" onClick={onOpenConfig} aria-label="Open subagent configuration" style={{ marginLeft: 10 }}>
-        <span aria-hidden="true">◈</span> Subagent Config
-      </button>
     </header>
   );
 }

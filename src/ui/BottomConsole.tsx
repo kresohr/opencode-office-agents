@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore, type Attachment, type Variant } from '../state/store';
 import { apiGet } from '../lib/office';
 import { SessionHistory } from './SessionHistory';
+import { Icon } from './Icon';
 
 const VARIANT_OPTIONS: Array<{ value: Variant; label: string }> = [
   { value: 'low', label: 'Low' },
@@ -18,6 +19,21 @@ interface FileHit {
   path: string;
   name?: string;
 }
+function agentInitials(value: string): string {
+  const parts = value.replace(/[-_]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  const initials = `${parts[0]?.[0] ?? ''}${parts[1]?.[0] ?? ''}`.toUpperCase();
+  return initials || value.slice(0, 2).toUpperCase();
+}
+
+function humanizeAgent(value: string): string {
+  const clean = value.replace(/[-_]+/g, ' ').trim();
+  if (!clean) return 'the office';
+  return clean
+    .split(/\s+/)
+    .map((word) => (word ? word[0].toUpperCase() + word.slice(1) : word))
+    .join(' ');
+}
+
 
 export function BottomConsole() {
   const agents = useStore((s) => s.agents);
@@ -294,38 +310,44 @@ export function BottomConsole() {
 
   return (
     <footer
-      className="console"
+      className={`os-composer${dragging ? ' is-dragging' : ''}`}
       onDragOver={onDragOverFiles}
       onDragLeave={onDragLeaveFiles}
       onDrop={onDropFiles}
-      style={dragging ? { outline: '3px dashed var(--amber)', outlineOffset: -6 } : undefined}
     >
-      <div className="console-row">
-        <div className="console-control">
-          <span className="glyph" aria-hidden="true">▤</span>
-          <span className="cfg-label">Mode</span>
-          <select
-            className="select"
-            data-testid="mode-select"
-            aria-label="Primary agent mode"
-            value={mode}
-            onChange={(e) => setMode(e.target.value)}
-            disabled={!serverActive}
-          >
-            {!primaryAgents.length && <option value="">—</option>}
-            {primaryAgents.map((a) => (
-              <option key={a.name} value={a.name}>
-                {a.name}
-              </option>
-            ))}
-          </select>
+      <div className="os-composer-top">
+        <div className="os-compose-target">
+          <span className="os-compose-label">To</span>
+          <div className="os-agent-picker">
+            <span className="os-avatar os-avatar-sm os-avatar-agent" aria-hidden="true">
+              {agentInitials(mode || 'agent')}
+            </span>
+            <select
+              className="os-agent-select"
+              data-testid="mode-select"
+              aria-label="Primary agent mode"
+              value={mode}
+              onChange={(e) => setMode(e.target.value)}
+              disabled={!serverActive}
+            >
+              {!primaryAgents.length && <option value="">—</option>}
+              {primaryAgents.map((a) => (
+                <option key={a.name} value={a.name}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+            <span className="os-role-chip">
+              {mode === 'orchestrator' ? 'Orchestrator' : 'Primary'}
+            </span>
+            <Icon name="chevron-down" size={12} className="os-picker-chevron" />
+          </div>
         </div>
 
-        <div className="console-control" style={{ minWidth: 220 }}>
-          <span className="glyph" aria-hidden="true">▥</span>
-          <span className="cfg-label">Model</span>
+        <div className="os-chip-control" title="Provider model for the next prompt">
+          <Icon name="sparkles" size={13} />
           <select
-            className="select"
+            className="os-chip-select"
             data-testid="model-select"
             aria-label="Provider model"
             value={model ? `${model.providerID}/${model.modelID}` : ''}
@@ -333,7 +355,6 @@ export function BottomConsole() {
               const [providerID, ...rest] = e.target.value.split('/');
               if (providerID && rest.length) setModel({ providerID, modelID: rest.join('/') });
             }}
-            style={{ maxWidth: 230 }}
             disabled={!serverActive}
             title="Provider model for the next prompt"
           >
@@ -348,13 +369,13 @@ export function BottomConsole() {
               </optgroup>
             ))}
           </select>
+          <Icon name="chevron-down" size={11} className="os-picker-chevron" />
         </div>
 
-        <div className="console-control">
-          <span className="glyph" aria-hidden="true">◆</span>
-          <span className="cfg-label">Effort</span>
+        <div className="os-chip-control" title="Reasoning effort">
+          <Icon name="gauge" size={13} />
           <select
-            className="select"
+            className="os-chip-select"
             data-testid="effort-select"
             aria-label="Reasoning effort"
             value={variant}
@@ -367,11 +388,12 @@ export function BottomConsole() {
               </option>
             ))}
           </select>
+          <Icon name="chevron-down" size={11} className="os-picker-chevron" />
         </div>
 
         <button
           type="button"
-          className="checkbox"
+          className={`os-permission-toggle${autoApprove ? ' is-on' : ''}`}
           role="checkbox"
           data-testid="autoapprove"
           aria-checked={autoApprove}
@@ -379,31 +401,37 @@ export function BottomConsole() {
           onClick={toggleAutoApprove}
           disabled={!serverActive}
         >
-          <span className="box" aria-hidden="true">
-            {autoApprove && (
-              <span style={{ width: 12, height: 12, background: 'var(--green)', display: 'block' }} />
-            )}
+          <span className="os-switch" aria-hidden="true">
+            <span />
           </span>
-          Allow All Permissions
+          <span>Allow all permissions</span>
         </button>
+
+        <div className="os-composer-spacer" />
+        <SessionHistory />
       </div>
 
-      <div className="console-row" style={{ alignItems: 'flex-end' }}>
+      <div className="os-composer-row">
         <div
-          className="chat-input-wrap"
+          className="os-composer-input-wrap"
           onDragOver={onDragOverFiles}
           onDrop={onDropFiles}
         >
           {atOpen && (
-            <div className="dropdown" data-testid="file-autocomplete" role="listbox" aria-label="File suggestions">
-              {hits.length === 0 && <div className="dropdown-empty">No matching files</div>}
+            <div
+              className="os-autocomplete"
+              data-testid="file-autocomplete"
+              role="listbox"
+              aria-label="File suggestions"
+            >
+              {hits.length === 0 && <div className="os-autocomplete-empty">No matching files</div>}
               {hits.map((hit, i) => (
                 <button
                   type="button"
                   key={`${hit.path}-${i}`}
                   role="option"
                   aria-selected={i === hitIdx}
-                  className={`dropdown-item ${i === hitIdx ? 'active' : ''}`}
+                  className={`os-autocomplete-item${i === hitIdx ? ' is-active' : ''}`}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     selectHit(hit);
@@ -416,9 +444,13 @@ export function BottomConsole() {
           )}
           <textarea
             ref={textareaRef}
-            className="chat-input"
+            className="os-composer-input"
             data-testid="console-input"
-            placeholder={serverActive ? 'Ask your agents anything… (use @ to attach files)' : 'SYNCING SERVER…'}
+            placeholder={
+              serverActive
+                ? `Message ${humanizeAgent(mode)}. Enter sends, Shift+Enter for a new line`
+                : 'SYNCING SERVER…'
+            }
             aria-label="Message the office agents"
             value={text}
             rows={1}
@@ -445,43 +477,19 @@ export function BottomConsole() {
         />
         <button
           type="button"
-          className="icon-btn"
+          className="os-attach-btn"
           data-testid="console-attach"
           aria-label="Attach files"
           title="Attach files"
           onClick={() => fileInputRef.current?.click()}
           disabled={!serverActive}
         >
-          <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-            <path
-              d="M13 5 7 11a2.8 2.8 0 0 0 4 4l6-6a4 4 0 0 0-5.7-5.7L5 9.5a5.5 5.5 0 0 0 7.8 7.8l5-5"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="square"
-            />
-          </svg>
+          <Icon name="paperclip" size={17} />
         </button>
-        <button
-          type="button"
-          className="btn btn-green send-btn"
-          data-testid="console-send"
-          onClick={() => void submit()}
-          aria-label="Send message"
-          disabled={!serverActive || sending}
-        >
-          {sending ? '…' : 'SEND'}
-        </button>
-
-        {!serverActive && (
-          <span className="console-sync-hint pixel" data-testid="console-syncing">
-            SYNCING SERVER…
-          </span>
-        )}
 
         <button
           type="button"
-          className="btn btn-ghost logs-toggle"
+          className="os-tool-btn"
           data-testid="terminal-toggle"
           data-open={logsOpen ? 'true' : 'false'}
           aria-pressed={logsOpen}
@@ -491,29 +499,49 @@ export function BottomConsole() {
           onClick={toggleTerminal}
           disabled={!selectedSession && !latestSessionId}
         >
-          TERMINAL <span aria-hidden="true">{logsOpen ? '▾' : '▴'}</span>
+          <Icon name="terminal" size={14} />
+          <span>Terminal</span>
+          <Icon name={logsOpen ? 'chevron-down' : 'chevron-up'} size={11} />
         </button>
 
-        <SessionHistory />
+        <button
+          type="button"
+          className="os-send-btn"
+          data-testid="console-send"
+          onClick={() => void submit()}
+          aria-label="Send message"
+          disabled={!serverActive || sending}
+        >
+          {sending ? 'Sending…' : 'Send'}
+          <Icon name="arrow-up" size={14} />
+        </button>
+
+        {!serverActive && (
+          <span className="os-sync-hint" data-testid="console-syncing">
+            SYNCING SERVER…
+          </span>
+        )}
       </div>
 
       {attachments.length > 0 && (
-        <div className="console-row" aria-label="Attachments">
+        <div className="os-attachments" aria-label="Attachments">
           {attachments.map((a, i) => (
-            <span className="attach-chip" key={`${a.filename}-${i}`}>
+            <span className="os-attachment" key={`${a.filename}-${i}`}>
               {a.mime.startsWith('image/') ? (
-                <img src={a.url} alt="" width={26} height={26} />
+                <img src={a.url} alt="" width={22} height={22} />
               ) : (
-                <span aria-hidden="true" style={{ color: 'var(--gold)', paddingLeft: 4 }}>▤</span>
+                <span className="os-attachment-icon" aria-hidden="true">
+                  <Icon name="files" size={13} />
+                </span>
               )}
-              <span className="ellipsis" style={{ maxWidth: 100 }}>{a.filename}</span>
+              <span className="ellipsis os-attachment-name" title={a.filename}>{a.filename}</span>
               <button
                 type="button"
-                className="x"
+                className="os-attachment-remove"
                 aria-label={`Remove ${a.filename}`}
                 onClick={() => setAttachments((prev) => prev.filter((_, idx) => idx !== i))}
               >
-                X
+                <Icon name="x" size={11} />
               </button>
             </span>
           ))}

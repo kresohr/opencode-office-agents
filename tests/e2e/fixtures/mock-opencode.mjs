@@ -13,6 +13,7 @@
  *   POST /session/:id/permissions/:pid
  *   GET  /find/file?query=
  *   POST /__control/permission         (emit permission.asked)
+ *   POST /__control/question           (emit question.asked)
  *   POST /__control/event              (emit an arbitrary event)
  *   GET  /__control/state              (inspect prompts/replies)
  *
@@ -41,7 +42,8 @@ const emptyState = () => ({
   replies: [],
   aborts: [],
   permissions: [],
-  counters: { ses: 0, msg: 0, prt: 0, per: 0, evt: 0 },
+  questions: [],
+  counters: { ses: 0, msg: 0, prt: 0, per: 0, que: 0, evt: 0 },
 });
 
 function loadState() {
@@ -58,7 +60,7 @@ function save() {
 }
 function nextId(kind) {
   state.counters[kind] = (state.counters[kind] || 0) + 1;
-  const prefix = { ses: 'ses_mock', msg: 'msg_mock', prt: 'prt_mock', per: 'per_mock', evt: 'evt_mock' }[kind];
+  const prefix = { ses: 'ses_mock', msg: 'msg_mock', prt: 'prt_mock', per: 'per_mock', que: 'que_mock', evt: 'evt_mock' }[kind];
   return `${prefix}${state.counters[kind]}`;
 }
 const now = () => Date.now();
@@ -318,6 +320,27 @@ const server = http.createServer(async (req, res) => {
     return json(res, 204, undefined);
   }
 
+  const questionReplyMatch = pathname.match(/^\/session\/([^/]+)\/question\/([^/]+)\/reply$/);
+  if (questionReplyMatch && method === 'POST') {
+    const sessionID = decodeURIComponent(questionReplyMatch[1]);
+    const requestID = decodeURIComponent(questionReplyMatch[2]);
+    const body = await readBody(req);
+    state.replies.push({ at: now(), sessionID, requestID, kind: 'question', answers: body.answers });
+    save();
+    emit('question.replied', { sessionID, requestID });
+    return json(res, 204, undefined);
+  }
+
+  const questionRejectMatch = pathname.match(/^\/session\/([^/]+)\/question\/([^/]+)\/reject$/);
+  if (questionRejectMatch && method === 'POST') {
+    const sessionID = decodeURIComponent(questionRejectMatch[1]);
+    const requestID = decodeURIComponent(questionRejectMatch[2]);
+    state.replies.push({ at: now(), sessionID, requestID, kind: 'question', rejected: true });
+    save();
+    emit('question.rejected', { sessionID, requestID });
+    return json(res, 204, undefined);
+  }
+
   if (method === 'GET' && pathname === '/find/file') {
     const query = (url.searchParams.get('query') || '').toLowerCase();
     const files = listFiles(cwd).filter((f) => !query || f.toLowerCase().includes(query));
@@ -340,6 +363,32 @@ const server = http.createServer(async (req, res) => {
     save();
     emit('permission.asked', permission);
     return json(res, 200, permission);
+  }
+
+  if (method === 'POST' && pathname === '/__control/question') {
+    const body = await readBody(req);
+    const id = nextId('que');
+    const question = {
+      id,
+      sessionID: body.sessionID,
+      questions:
+        body.questions || [
+          {
+            question: 'Which option should the agent use?',
+            header: 'Choice',
+            options: [
+              { label: 'Option A', description: 'The first option' },
+              { label: 'Option B', description: 'The second option' },
+            ],
+            multiple: false,
+            custom: false,
+          },
+        ],
+    };
+    state.questions.push(question);
+    save();
+    emit('question.asked', question);
+    return json(res, 200, question);
   }
 
   if (method === 'POST' && pathname === '/__control/event') {
