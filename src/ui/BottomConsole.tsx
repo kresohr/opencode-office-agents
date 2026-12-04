@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore, type Attachment, type Variant } from '../state/store';
 import { apiGet } from '../lib/office';
+import { onComposerInsert } from '../lib/composer';
 import { SessionHistory } from './SessionHistory';
 import { Icon } from './Icon';
 
@@ -58,6 +59,7 @@ export function BottomConsole() {
   const serverActive = office?.status === 'active';
 
   const [text, setText] = useState('');
+  const [insertTick, setInsertTick] = useState(0);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -70,6 +72,29 @@ export function BottomConsole() {
   const [hitIdx, setHitIdx] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(
+    () =>
+      onComposerInsert((value) => {
+        const addition = value.trim();
+        if (!addition) return;
+        setText((previous) => {
+          const base = previous.replace(/\s+$/, '');
+          return base ? `${base} ${addition}` : addition;
+        });
+        setInsertTick((tick) => tick + 1);
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    if (!insertTick) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+  }, [insertTick]);
 
   const primaryAgents = useMemo(
     () => agents.filter((a) => !a.hidden && (a.mode === 'primary' || a.mode === 'all' || !a.mode)),

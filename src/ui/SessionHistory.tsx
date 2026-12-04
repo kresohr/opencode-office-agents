@@ -112,16 +112,11 @@ export function SessionHistory() {
     return () => clearTimeout(t);
   }, [historyOpen, refreshSessions]);
 
-  // Click outside closes. Rail navigation is handled by the shell so the
-  // Files trigger can toggle the panel without a pointerdown race.
+  // Click outside closes. The composer's Sessions button owns this popover;
+  // rail navigation no longer opens it.
   useEffect(() => {
     if (!historyOpen) return;
     const onDown = (e: PointerEvent) => {
-      const path = e.composedPath?.() ?? [];
-      const fromRail = path.some(
-        (entry) => entry instanceof HTMLElement && Boolean(entry.dataset?.railView),
-      );
-      if (fromRail) return;
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) closeHistory();
     };
     document.addEventListener('pointerdown', onDown, true);

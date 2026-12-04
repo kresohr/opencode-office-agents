@@ -54,6 +54,27 @@ export async function apiPost<T = unknown>(path: string, body?: unknown): Promis
   if (!res.ok) throw new Error(res.error || `POST ${path} failed (${res.status})`);
   return res.data as T;
 }
+/** One entry returned by GET /file. Read-only metadata; no file contents. */
+export interface WorkspaceFileNode {
+  name: string;
+  path: string;
+  absolute: string;
+  type: 'file' | 'directory';
+  ignored: boolean;
+}
+
+/** GET /file?path=<relative-dir>. Root is the empty string. */
+export async function listWorkspaceFiles(path = ''): Promise<WorkspaceFileNode[]> {
+  return apiGet<WorkspaceFileNode[]>(`/file?path=${encodeURIComponent(path)}`);
+}
+
+/** GET /find/file?query=<q>&limit=<n>. Returns workspace-relative paths. */
+export async function searchWorkspaceFiles(query: string, limit = 100): Promise<string[]> {
+  return apiGet<string[]>(
+    `/find/file?query=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`,
+  );
+}
+
 
 /** GET /session, optionally filtered by parent. */
 export async function listSessions(): Promise<OpencodeSession[]> {

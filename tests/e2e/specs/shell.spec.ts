@@ -103,23 +103,62 @@ test.describe('icon rail', () => {
     await expect(agentsSection(page).getByText('Designer', { exact: true })).toBeVisible();
   });
 
-  test('Files opens session history, Escape closes it; Settings opens config', async ({ office }) => {
+  test('Files opens a real workspace browser and inserts file references', async ({ office }) => {
     const { page } = office;
     const nav = rail(page);
+    const files = page.getByTestId('files-panel');
+    const list = page.getByTestId('files-list');
 
     await nav.getByRole('button', { name: 'Files', exact: true }).click();
-    await expect(page.getByTestId('session-history-panel')).toBeVisible();
+    await expect(files).toBeVisible();
+    await expect(page.getByTestId('session-history-panel')).toHaveCount(0);
     await expect(nav.getByRole('button', { name: 'Files', exact: true })).toHaveAttribute(
       'aria-current',
       'page',
     );
 
+    await expect(list.getByText('README.md')).toBeVisible();
+    await expect(list.getByText('notes.txt')).toBeVisible();
+    await expect(list.getByRole('button', { name: 'Open folder src' })).toBeVisible();
+
+    await list.getByRole('button', { name: 'Open folder src' }).click();
+    await expect(page.getByTestId('files-breadcrumb')).toContainText('src');
+    await expect(list.getByText('app.ts')).toBeVisible();
+
+    await page.getByTestId('files-up').click();
+    await expect(list.getByText('README.md')).toBeVisible();
+
+    await page.getByTestId('files-search').fill('notes');
+    const notesResult = list.getByRole('button', {
+      name: 'Insert @notes.txt into the composer',
+    });
+    await expect(notesResult).toBeVisible();
+
+    const before = await mockState(page);
+    await notesResult.click();
+    await expect(page.getByTestId('console-input')).toHaveValue('@notes.txt');
+    expect((await mockState(page)).prompts.length).toBe(before.prompts.length);
+
     await page.keyboard.press('Escape');
-    await expect(page.getByTestId('session-history-panel')).toHaveCount(0);
+    await expect(files).toHaveCount(0);
+    await expect(room(page)).toBeVisible();
     await expect(nav.getByRole('button', { name: 'Room', exact: true })).toHaveAttribute(
       'aria-current',
       'page',
     );
+
+    // The explicit Close control also returns to the room.
+    await nav.getByRole('button', { name: 'Files', exact: true }).click();
+    await expect(files).toBeVisible();
+    await page.getByTestId('files-close').click();
+    await expect(files).toHaveCount(0);
+    await expect(room(page)).toBeVisible();
+
+    // The composer's Sessions button remains the entry point for session history.
+    await page.getByTestId('session-history-button').click();
+    await expect(page.getByTestId('session-history-panel')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('session-history-panel')).toHaveCount(0);
 
     await nav.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(page.getByTestId('config-modal')).toBeVisible();

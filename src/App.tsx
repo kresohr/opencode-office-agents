@@ -9,6 +9,7 @@ import { ConfigModal } from './ui/ConfigModal';
 import { IconRail, type RailView } from './ui/IconRail';
 import { Sidebar, type SidebarSection } from './ui/Sidebar';
 import { RoomPanel } from './ui/RoomPanel';
+import { FilesPanel } from './ui/FilesPanel';
 import { AgentBubble, type AgentBubbleData, type BubbleIcon } from './ui/AgentBubble';
 import { useStore } from './state/store';
 import { agentLabel, newestPart, resolveModelName, sessionInWorkspace, summarizePart } from './lib/format';
@@ -46,13 +47,11 @@ export default function App() {
   const retryServer = useStore((s) => s.retryServer);
   const prefetchMessages = useStore((s) => s.prefetchMessages);
   const openSession = useStore((s) => s.openSession);
-  const historyOpen = useStore((s) => s.historyOpen);
-  const toggleHistory = useStore((s) => s.toggleHistory);
-  const closeHistory = useStore((s) => s.closeHistory);
 
   const [configOpen, setConfigOpen] = useState(false);
   const [viewTick, setViewTick] = useState(0);
   const [activeRail, setActiveRail] = useState<RailView>('room');
+  const [filesOpen, setFilesOpen] = useState(false);
   const [sideFocus, setSideFocus] = useState<{ section: SidebarSection; tick: number } | null>(null);
   const focusSeq = useRef(0);
 
@@ -140,10 +139,26 @@ export default function App() {
     });
   }, []);
 
+  const closeFiles = useCallback(() => {
+    setFilesOpen(false);
+    setActiveRail('room');
+    focusRoom();
+  }, [focusRoom]);
+
   const handleRail = useCallback(
     (view: RailView) => {
+      if (view === 'files') {
+        if (filesOpen) {
+          closeFiles();
+        } else {
+          setFilesOpen(true);
+          setActiveRail('files');
+        }
+        return;
+      }
+
+      setFilesOpen(false);
       setActiveRail(view);
-      if (view !== 'files' && historyOpen) closeHistory();
       if (view === 'room') {
         focusRoom();
         return;
@@ -153,21 +168,13 @@ export default function App() {
         setSideFocus({ section: view, tick: focusSeq.current });
         return;
       }
-      if (view === 'files') {
-        if (useStore.getState().historyOpen) {
-          closeHistory();
-          setActiveRail('room');
-        } else {
-          toggleHistory();
-        }
-        return;
-      }
       setConfigOpen(true);
     },
-    [focusRoom, historyOpen, closeHistory, toggleHistory],
+    [closeFiles, filesOpen, focusRoom],
   );
 
   const openConfig = useCallback(() => {
+    setFilesOpen(false);
     setActiveRail('settings');
     setConfigOpen(true);
   }, []);
@@ -176,14 +183,6 @@ export default function App() {
     setConfigOpen(false);
     setActiveRail('room');
   }, []);
-
-  useEffect(() => {
-    if (historyOpen) {
-      setActiveRail('files');
-      return;
-    }
-    if (activeRail === 'files') setActiveRail('room');
-  }, [historyOpen, activeRail]);
 
   const status = office?.status;
   const showBoot = !hasBridge || !ready || status !== 'active';
@@ -198,7 +197,10 @@ export default function App() {
         <Sidebar focusSection={sideFocus?.section} focusTick={sideFocus?.tick} />
 
         <main className="os-main">
-          <RoomPanel working={busyCount} sessionsLive={sessionsLive} agents={agentCount}>
+          {filesOpen ? (
+            <FilesPanel onClose={closeFiles} />
+          ) : (
+            <RoomPanel working={busyCount} sessionsLive={sessionsLive} agents={agentCount}>
             {hasBridge && <OfficeCanvas onViewChange={onViewChange} />}
 
             {orchestratorBubble && <AgentBubble data={orchestratorBubble} onOpen={openSession} />}
@@ -243,14 +245,15 @@ export default function App() {
                 </div>
               </div>
             )}
-          </RoomPanel>
+            </RoomPanel>
+          )}
 
           <BottomConsole />
 
           {showDock && (
             <div className="os-dock">
               <SessionTabs />
-              <SessionTerminal isTop={!configOpen && permissions.length === 0} />
+              <SessionTerminal isTop={!filesOpen && !configOpen && permissions.length === 0} />
             </div>
           )}
         </main>

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { BottomConsole } from '../../../src/ui/BottomConsole';
 import { useStore } from '../../../src/state/store';
@@ -25,6 +25,7 @@ vi.mock('../../../src/lib/office', () => ({
 }));
 
 import * as office from '../../../src/lib/office';
+import { insertComposerText } from '../../../src/lib/composer';
 
 const providers: ProvidersResponse = {
   providers: [
@@ -147,6 +148,21 @@ describe('BottomConsole', () => {
 
     await waitFor(() => expect(sendPrompt).toHaveBeenCalledWith('hello agents', []));
     expect(screen.getByTestId('console-input')).toHaveValue('');
+  });
+
+  it('appends text inserted from the files panel and focuses the composer', async () => {
+    const user = userEvent.setup();
+    render(<BottomConsole />);
+    const input = screen.getByTestId('console-input') as HTMLTextAreaElement;
+
+    await user.type(input, 'draft');
+    act(() => insertComposerText('@notes.txt'));
+    await waitFor(() => expect(input).toHaveValue('draft @notes.txt'));
+    expect(document.activeElement).toBe(input);
+
+    await user.clear(input);
+    act(() => insertComposerText('@src/app.ts'));
+    await waitFor(() => expect(input).toHaveValue('@src/app.ts'));
   });
 
   it('sends on Enter but not Shift+Enter', async () => {

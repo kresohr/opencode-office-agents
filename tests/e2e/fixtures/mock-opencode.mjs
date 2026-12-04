@@ -13,6 +13,7 @@
  *   POST /session/:id/permissions/:pid
  *   POST /question/:requestID/reply
  *   POST /question/:requestID/reject
+ *   GET  /file?path=
  *   GET  /find/file?query=
  *   POST /__control/permission         (emit permission.asked)
  *   POST /__control/question           (emit question.asked)
@@ -194,6 +195,49 @@ const server = http.createServer(async (req, res) => {
 
   if (method === 'GET' && pathname === '/path') {
     return json(res, 200, { directory: cwd, worktree: cwd, home: os.homedir(), config: path.join(os.homedir(), '.config', 'opencode'), state: stateDir });
+  }
+
+  if (method === 'GET' && pathname === '/file') {
+    const requested = url.searchParams.get('path') || '';
+    const root = fs.realpathSync(cwd);
+    const target = path.resolve(root, requested);
+    const relativeTarget = path.relative(root, target);
+    if (relativeTarget.startsWith('..') || path.isAbsolute(relativeTarget)) {
+      return json(res, 400, { name: 'BadRequest', message: 'Path is outside the workspace' });
+    }
+    let stat;
+    try {
+      stat = fs.statSync(target);
+    } catch {
+      return json(res, 404, { name: 'NotFound', message: `Directory not found: ${requested}` });
+    }
+    if (!stat.isDirectory()) {
+      return json(res, 400, { name: 'BadRequest', message: 'Path is not a directory' });
+    }
+    let dirents = [];
+    try {
+      dirents = fs.readdirSync(target, { withFileTypes: true });
+    } catch {
+      return json(res, 500, { name: 'IOError', message: 'Could not read directory' });
+    }
+    const entries = dirents
+      .filter((entry) => entry.isDirectory() || entry.isFile())
+      .map((entry) => {
+        const absolute = path.join(target, entry.name);
+        const relative = path
+          .relative(root, absolute)
+          .split(path.sep)
+          .join('/');
+        const type = entry.isDirectory() ? 'directory' : 'file';
+        return {
+          name: entry.name,
+          path: type === 'directory' ? `${relative}/` : relative,
+          absolute,
+          type,
+          ignored: false,
+        };
+      });
+    return json(res, 200, entries);
   }
 
   if (method === 'GET' && pathname === '/session') {
