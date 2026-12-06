@@ -72,6 +72,7 @@ beforeEach(() => {
     sessions: [session],
     selectedSession: 'ses_1',
     messages: { ses_1: messages },
+    busySessions: {},
     permissions: [],
     questions: [],
     logsOpen: true,
@@ -132,7 +133,43 @@ describe('SessionTerminal', () => {
     expect(useStore.getState().selectedSession).toBeNull();
   });
 
+  it('hides the abort button while the session is idle', () => {
+    render(<SessionTerminal />);
+    expect(screen.queryByTestId('terminal-abort')).not.toBeInTheDocument();
+  });
+
+  it('shows the abort button while the session is busy', () => {
+    useStore.setState({ busySessions: { ses_1: true } });
+    render(<SessionTerminal />);
+    expect(screen.getByTestId('terminal-abort')).toBeInTheDocument();
+  });
+
+  it('does not treat a stale running tool as busy when the session is idle', () => {
+    const stale: ChatMessage[] = [
+      {
+        id: 'msg_stale',
+        sessionID: 'ses_1',
+        role: 'assistant',
+        time: { created: 1 },
+        parts: [
+          {
+            id: 'p_stale',
+            messageID: 'msg_stale',
+            sessionID: 'ses_1',
+            type: 'tool',
+            tool: 'bash',
+            state: { status: 'running' },
+          },
+        ],
+      },
+    ];
+    useStore.setState({ busySessions: { ses_1: false }, messages: { ses_1: stale } });
+    render(<SessionTerminal />);
+    expect(screen.queryByTestId('terminal-abort')).not.toBeInTheDocument();
+  });
+
   it('aborts the selected session', async () => {
+    useStore.setState({ busySessions: { ses_1: true } });
     const user = userEvent.setup();
     render(<SessionTerminal />);
     await user.click(screen.getByRole('button', { name: /abort this session/i }));
@@ -154,6 +191,48 @@ describe('SessionTerminal', () => {
     expect(toggle).toHaveAttribute('aria-pressed', 'true');
     await user.click(toggle);
     expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('only auto-scrolls while the session is busy', () => {
+    useStore.setState({ busySessions: { ses_1: true } });
+    render(<SessionTerminal />);
+    const body = screen.getByRole('log') as HTMLDivElement;
+    Object.defineProperty(body, 'scrollHeight', { configurable: true, value: 800 });
+
+    act(() => {
+      useStore.setState({ busySessions: { ses_1: false } });
+    });
+    body.scrollTop = 0;
+    act(() => {
+      useStore.setState({
+        messages: {
+          ses_1: [
+            ...messages,
+            {
+              id: 'msg_after',
+              sessionID: 'ses_1',
+              role: 'assistant',
+              time: { created: 2 },
+              parts: [
+                {
+                  id: 'p_after',
+                  messageID: 'msg_after',
+                  sessionID: 'ses_1',
+                  type: 'text',
+                  text: 'Answer delivered',
+                },
+              ],
+            },
+          ],
+        },
+      });
+    });
+    expect(body.scrollTop).toBe(0);
+
+    act(() => {
+      useStore.setState({ busySessions: { ses_1: true } });
+    });
+    expect(body.scrollTop).toBe(800);
   });
 
   it('renders a pending question inline with a strong highlight', () => {

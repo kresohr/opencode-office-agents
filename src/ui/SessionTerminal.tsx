@@ -212,6 +212,20 @@ export function SessionTerminal({ isTop = true }: Props) {
   const provider = providers?.providers?.find((p) => p.id === providerId);
   const modelName = modelId ? (provider?.models?.[modelId]?.name ?? modelId) : null;
   const list = sessionId ? messages[sessionId] ?? [] : [];
+  // `busySessions` is authoritative: the server emits idle/status events that
+  // clear it. Only fall back to tool-part state when there is no explicit flag
+  // (e.g. a transcript loaded from history). An explicit `false` must win so a
+  // stale `running` tool part cannot keep Live/Abort/auto-scroll alive after
+  // the answer has been delivered.
+  const toolRunning = list.some((m) =>
+    (m.parts ?? []).some(
+      (p) =>
+        p.type === 'tool' &&
+        p.state &&
+        (p.state.status === 'running' || p.state.status === 'pending'),
+    ),
+  );
+  const busy = sessionId ? busySessions[sessionId] ?? toolRunning : false;
   const [follow, setFollow] = useState(true);
   const [fontSize, setFontSize] = useState<number>(() => readStoredFontSize());
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
@@ -220,6 +234,7 @@ export function SessionTerminal({ isTop = true }: Props) {
   const [resizing, setResizing] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
+  const positionedRef = useRef<string | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragRef = useRef<{ startY: number; startHeight: number } | null>(null);
 
@@ -311,11 +326,31 @@ export function SessionTerminal({ isTop = true }: Props) {
     if (!messages[sessionId]) void loadMessages(sessionId);
   }, [sessionId, messages, loadMessages]);
 
+  // Position at the newest output once per opened session (and whenever the
+  // user turns auto-scroll back on). Idle transcript updates must not yank the
+  // view away from where the user scrolled.
   useEffect(() => {
-    if (!follow) return;
+    if (!follow) {
+      positionedRef.current = null;
+      return;
+    }
+    if (!logsOpen || !sessionId) {
+      positionedRef.current = null;
+      return;
+    }
+    if (positionedRef.current === sessionId) return;
+    const el = bodyRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    if (list.length > 0) positionedRef.current = sessionId;
+  }, [follow, logsOpen, sessionId, messages, list.length]);
+
+  // Follow streaming output only while the agent is actually working.
+  useEffect(() => {
+    if (!follow || !busy) return;
     const el = bodyRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, list, follow, sessionId, logsOpen]);
+  }, [follow, busy, messages, sessionId]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -366,11 +401,6 @@ export function SessionTerminal({ isTop = true }: Props) {
   const questionPending = Boolean(
     sessionId && questions.some((question) => question.sessionID === sessionId),
   );
-  const busy =
-    Boolean(sessionId && busySessions[sessionId]) ||
-    list.some((m) =>
-      (m.parts ?? []).some((p) => p.type === 'tool' && p.state && (p.state.status === 'running' || p.state.status === 'pending')),
-    );
 
   // Context occupancy is the token footprint of the most recent assistant turn
   // (prompt + cache read + generated), which is what fills the model window.
@@ -560,19 +590,21 @@ export function SessionTerminal({ isTop = true }: Props) {
           <span className="os-terminal-cost">${typeof session?.cost === 'number' ? session.cost.toFixed(3) : '0.000'}</span>
         </span>
         <span className="os-terminal-flex" />
-        <button
-          type="button"
-          className="os-terminal-abort"
-          data-testid="terminal-abort"
-          aria-label="Abort this session"
-          onClick={() => {
-            if (!sessionId) return;
-            void abort(sessionId);
-          }}
-        >
-          <Icon name="x" size={12} />
-          Abort
-        </button>
+        {busy && (
+          <button
+            type="button"
+            className="os-terminal-abort"
+            data-testid="terminal-abort"
+            aria-label="Abort this session"
+            onClick={() => {
+              if (!sessionId) return;
+              void abort(sessionId);
+            }}
+          >
+            <Icon name="x" size={12} />
+            Abort
+          </button>
+        )}
       </footer>
     </section>
   );
