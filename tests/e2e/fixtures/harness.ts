@@ -196,6 +196,7 @@ export async function launchOffice(
     OFFICE_WORKSPACE: opts.workspace ?? setup.wsA,
     OFFICE_OPENCODE_BIN: MOCK_BIN,
     MOCK_STATE_DIR: setup.stateDir,
+    OFFICE_E2E_HEADLESS: '1',
     ELECTRON_DISABLE_SECURITY_WARNINGS: '1',
     ...(opts.extraEnv ?? {}),
   };
