@@ -23,6 +23,7 @@ import { buildBasicAuthHeader, withAuth } from './lib/auth';
 import { getUsage } from './lib/usage';
 import { extractSseFrames, parseSseFrame } from './lib/sse';
 import { configPath as resolveConfigPath, readConfigFile, writeConfigFile } from './lib/config';
+import { readWorkspaceFile, writeWorkspaceFile } from './lib/workspace-file';
 import { findFreePort, sleep } from './lib/port';
 import {
   buildContentSecurityPolicy,
@@ -67,6 +68,7 @@ const STOP_GRACE_MS = 3_000;
 const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 10_000;
 const LOG_CHAR_LIMIT = 200_000;
+const MAX_OPEN_PROJECTS = 5;
 // Allows one 8 MiB attachment (base64 is ~4/3 the raw size) plus prompt text,
 // while still bounding the IPC payload against runaway renderer requests.
 const MAX_REQUEST_BODY_CHARS = 12_000_000;
@@ -100,25 +102,29 @@ function authHeaders(extra?: Record<string, string>): Record<string, string> {
 
 let mainWindow: BrowserWindow | null = null;
 
-let workspace = process.env.OFFICE_WORKSPACE || process.cwd();
-let child: ChildProcess | null = null;
-let serverUrl: string | null = null;
-let serverPort: number | null = null;
-let status: ServerStatus = 'starting';
-let version: string | undefined;
-let lastError: string | undefined;
+interface ProjectRuntime {
+  workspace: string;
+  child: ChildProcess | null;
+  serverUrl: string | null;
+  serverPort: number | null;
+  status: ServerStatus;
+  version?: string;
+  lastError?: string;
+  generation: number;
+  sseAbort: AbortController | null;
+  reconnectTimer: NodeJS.Timeout | null;
+}
+
+const projects = new Map<string, ProjectRuntime>();
+let activeWorkspace = '';
+let openWorkspaces: string[] = [];
+
 let recentWorkspaces: string[] = [];
 /** Workspaces the user has explicitly approved (initial + recents + picker). */
 const approvedWorkspaces = new Set<string>();
 
-/** Incremented on every (re)start so stale async work/SSE loops can bail out. */
-let generation = 0;
-let disposed = false;
 let quitting = false;
 let handlersRegistered = false;
-
-let sseAbort: AbortController | null = null;
-let reconnectTimer: NodeJS.Timeout | null = null;
 
 /** Ring-ish buffer of recent child output (diagnostics only). */
 const logBuffer: string[] = [];
@@ -182,15 +188,51 @@ function assertTrustedSender(event: IpcMainInvokeEvent): void {
   }
 }
 
+/** Get (or lazily create) the per-project runtime, defaulting to idle. */
+function runtimeFor(ws: string): ProjectRuntime {
+  let runtime = projects.get(ws);
+  if (!runtime) {
+    runtime = {
+      workspace: ws,
+      child: null,
+      serverUrl: null,
+      serverPort: null,
+      status: 'idle',
+      generation: 0,
+      sseAbort: null,
+      reconnectTimer: null,
+    };
+    projects.set(ws, runtime);
+  }
+  return runtime;
+}
+
+function activeRuntime(): ProjectRuntime | undefined {
+  return activeWorkspace ? projects.get(activeWorkspace) : undefined;
+}
+
 function currentState(): OfficeState {
+  const active = activeRuntime();
   return {
-    status,
-    serverUrl,
-    workspace,
-    port: serverPort,
-    version,
-    error: lastError,
+    activeWorkspace,
+    workspace: activeWorkspace,
+    projects: openWorkspaces.map((ws) => {
+      const runtime = projects.get(ws);
+      return {
+        workspace: ws,
+        status: runtime?.status ?? 'idle',
+        serverUrl: runtime?.serverUrl ?? null,
+        port: runtime?.serverPort ?? null,
+        version: runtime?.version,
+        error: runtime?.lastError,
+      };
+    }),
     recentWorkspaces,
+    status: active?.status ?? 'idle',
+    serverUrl: active?.serverUrl ?? null,
+    port: active?.serverPort ?? null,
+    version: active?.version,
+    error: active?.lastError,
   };
 }
 
@@ -204,14 +246,18 @@ function broadcast(channel: string, payload: unknown): void {
   }
 }
 
-function setStatus(next: ServerStatus, error?: string): void {
-  status = next;
-  if (next === 'active') {
-    lastError = undefined;
-  } else if (error !== undefined) {
-    lastError = error;
-  }
+function broadcastState(): void {
   broadcast('office:state', currentState());
+}
+
+function setProjectStatus(runtime: ProjectRuntime, next: ServerStatus, error?: string): void {
+  runtime.status = next;
+  if (next === 'active') {
+    runtime.lastError = undefined;
+  } else if (error !== undefined) {
+    runtime.lastError = error;
+  }
+  broadcastState();
 }
 
 function stateFile(): string {
@@ -228,7 +274,11 @@ async function persistWorkspace(): Promise<void> {
     await fs.mkdir(path.dirname(stateFile()), { recursive: true });
     await fs.writeFile(
       stateFile(),
-      JSON.stringify({ workspace, recents: recentWorkspaces }, null, 2),
+      JSON.stringify(
+        { workspace: activeWorkspace, recents: recentWorkspaces, projects: openWorkspaces },
+        null,
+        2,
+      ),
       'utf8',
     );
   } catch (err) {
@@ -238,13 +288,21 @@ async function persistWorkspace(): Promise<void> {
 
 async function resolveInitialWorkspace(): Promise<void> {
   let candidate = process.env.OFFICE_WORKSPACE || '';
+  let savedProjects: string[] = [];
   // Always load recents, even when OFFICE_WORKSPACE is provided. Otherwise a
   // launch with an explicit workspace silently wipes the saved recent list.
   try {
     const raw = await fs.readFile(stateFile(), 'utf8');
-    const parsed = JSON.parse(raw) as { workspace?: unknown; recents?: unknown };
+    const parsed = JSON.parse(raw) as {
+      workspace?: unknown;
+      recents?: unknown;
+      projects?: unknown;
+    };
     if (Array.isArray(parsed.recents)) {
       recentWorkspaces = parsed.recents.filter((w): w is string => typeof w === 'string').slice(0, 5);
+    }
+    if (Array.isArray(parsed.projects)) {
+      savedProjects = parsed.projects.filter((w): w is string => typeof w === 'string');
     }
     if (!candidate && typeof parsed.workspace === 'string' && parsed.workspace.length > 0) {
       const stat = await fs.stat(parsed.workspace).catch(() => null);
@@ -253,18 +311,37 @@ async function resolveInitialWorkspace(): Promise<void> {
   } catch {
     /* no saved state yet */
   }
-  workspace = await normalizeWorkspace(candidate || process.cwd());
-  rememberWorkspace(workspace);
 
-  // Seed the allowlist from the initial workspace and every saved recent so
-  // existing workspace switching keeps working without a fresh picker grant.
-  approvedWorkspaces.clear();
-  approvedWorkspaces.add(workspace);
-  for (const recent of recentWorkspaces) {
-    if (!recent) continue;
-    approvedWorkspaces.add(recent);
-    approvedWorkspaces.add(await normalizeWorkspace(recent));
+  activeWorkspace = await normalizeWorkspace(candidate || process.cwd());
+
+  const normalizedSaved: string[] = [];
+  for (const ws of savedProjects) {
+    if (!ws) continue;
+    const normalized = await normalizeWorkspace(ws);
+    // Drop saved projects that no longer exist on disk.
+    const stat = await fs.stat(normalized).catch(() => null);
+    if (stat?.isDirectory()) normalizedSaved.push(normalized);
   }
+  openWorkspaces = [...new Set([activeWorkspace, ...normalizedSaved].filter((ws) => ws.length > 0))].slice(
+    0,
+    MAX_OPEN_PROJECTS,
+  );
+
+  // Seed the allowlist from the active workspace, every open project and every
+  // saved recent so existing workspace switching keeps working without a fresh
+  // picker grant.
+  approvedWorkspaces.clear();
+  approvedWorkspaces.add(activeWorkspace);
+  for (const ws of [...openWorkspaces, ...recentWorkspaces]) {
+    if (!ws) continue;
+    approvedWorkspaces.add(ws);
+    approvedWorkspaces.add(await normalizeWorkspace(ws));
+  }
+
+  rememberWorkspace(activeWorkspace);
+
+  // Create idle runtimes for every open project; servers are started lazily.
+  for (const ws of openWorkspaces) runtimeFor(ws);
 
   await persistWorkspace();
 }
@@ -308,40 +385,55 @@ function killChildTree(proc: ChildProcess, force: boolean): void {
   }
 }
 
-async function stopServer(): Promise<void> {
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
+/** Stop one project's server and invalidate any in-flight async work for it. */
+async function stopProject(runtime: ProjectRuntime, remove: boolean): Promise<void> {
+  runtime.generation += 1;
+
+  if (runtime.reconnectTimer) {
+    clearTimeout(runtime.reconnectTimer);
+    runtime.reconnectTimer = null;
   }
-  if (sseAbort) {
+  if (runtime.sseAbort) {
     try {
-      sseAbort.abort();
+      runtime.sseAbort.abort();
     } catch {
       /* ignore */
     }
-    sseAbort = null;
+    runtime.sseAbort = null;
   }
 
-  const proc = child;
-  child = null;
-  if (!proc || proc.exitCode !== null) return;
+  const proc = runtime.child;
+  runtime.child = null;
+  if (proc && proc.exitCode === null) {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      proc.once('exit', finish);
+      const timer = setTimeout(() => {
+        killChildTree(proc, true);
+        finish();
+      }, STOP_GRACE_MS);
+      timer.unref?.();
+      killChildTree(proc, false);
+    });
+  }
 
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = (): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve();
-    };
-    proc.once('exit', finish);
-    const timer = setTimeout(() => {
-      killChildTree(proc, true);
-      finish();
-    }, STOP_GRACE_MS);
-    timer.unref?.();
-    killChildTree(proc, false);
-  });
+  runtime.serverUrl = null;
+  runtime.serverPort = null;
+  runtime.version = undefined;
+  runtime.lastError = undefined;
+  runtime.status = 'idle';
+
+  if (remove) {
+    projects.delete(runtime.workspace);
+  }
+
+  broadcastState();
 }
 
 interface HealthInfo {
@@ -349,12 +441,17 @@ interface HealthInfo {
   version?: string;
 }
 
-async function waitForReady(baseUrl: string, gen: number, spawnFailed: () => string | null): Promise<HealthInfo> {
+async function waitForReady(
+  baseUrl: string,
+  runtime: ProjectRuntime,
+  gen: number,
+): Promise<HealthInfo> {
   const deadline = Date.now() + READY_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    if (disposed || gen !== generation) throw new Error('Startup superseded');
-    const spawnError = spawnFailed();
-    if (spawnError) throw new Error(spawnError);
+    if (quitting || runtime.generation !== gen) throw new Error('Startup superseded');
+    if (runtime.status === 'error') {
+      throw new Error(runtime.lastError ?? 'OpenCode server failed to start');
+    }
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 2_000);
@@ -378,35 +475,35 @@ async function waitForReady(baseUrl: string, gen: number, spawnFailed: () => str
   throw new Error(`OpenCode server did not become ready within ${READY_TIMEOUT_MS / 1000}s`);
 }
 
-async function startServer(): Promise<OfficeState> {
-  const gen = ++generation;
-  await stopServer();
+async function startProject(ws: string): Promise<OfficeState> {
+  const runtime = runtimeFor(ws);
+  await stopProject(runtime, false);
+  const gen = ++runtime.generation;
 
-  disposed = false;
-  version = undefined;
-  lastError = undefined;
-  serverUrl = null;
-  serverPort = null;
-  setStatus('starting');
+  runtime.version = undefined;
+  runtime.lastError = undefined;
+  runtime.serverUrl = null;
+  runtime.serverPort = null;
+  setProjectStatus(runtime, 'starting');
 
   let spawnError: string | null = null;
 
   try {
     const port = await findFreePort();
-    if (gen !== generation || disposed) return currentState();
+    if (runtime.generation !== gen) return currentState();
 
     const baseUrl = `http://127.0.0.1:${port}`;
-    serverPort = port;
-    serverUrl = baseUrl;
+    runtime.serverPort = port;
+    runtime.serverUrl = baseUrl;
 
     const bin = process.env.OFFICE_OPENCODE_BIN || 'opencode';
     const proc = spawn(bin, ['serve', '--port', String(port), '--print-logs'], {
-      cwd: workspace,
+      cwd: ws,
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    child = proc;
+    runtime.child = proc;
 
     proc.stdout?.on('data', appendLog);
     proc.stderr?.on('data', appendLog);
@@ -414,41 +511,41 @@ async function startServer(): Promise<OfficeState> {
     proc.once('error', (err) => {
       spawnError = `Failed to start "${bin}": ${errorMessage(err)}`;
       appendLog(`[office] ${spawnError}\n`);
-      if (gen === generation && !disposed) setStatus('error', spawnError);
+      if (runtime.generation === gen) setProjectStatus(runtime, 'error', spawnError);
     });
 
     proc.once('exit', (code, signal) => {
-      if (child === proc) child = null;
-      if (gen !== generation || disposed) return;
+      if (runtime.child === proc) runtime.child = null;
+      if (runtime.generation !== gen || quitting) return;
       if (spawnError) return;
       // Server is gone: stop the SSE loop so it does not spin in reconnect mode.
-      if (sseAbort) {
+      if (runtime.sseAbort) {
         try {
-          sseAbort.abort();
+          runtime.sseAbort.abort();
         } catch {
           /* ignore */
         }
-        sseAbort = null;
+        runtime.sseAbort = null;
       }
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
+      if (runtime.reconnectTimer) {
+        clearTimeout(runtime.reconnectTimer);
+        runtime.reconnectTimer = null;
       }
       const detail = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`;
-      setStatus('error', `OpenCode server exited (${detail})`);
+      setProjectStatus(runtime, 'error', `OpenCode server exited (${detail})`);
     });
 
-    const health = await waitForReady(baseUrl, gen, () => spawnError);
-    if (gen !== generation || disposed) return currentState();
+    const health = await waitForReady(baseUrl, runtime, gen);
+    if (runtime.generation !== gen || quitting) return currentState();
 
-    if (typeof health.version === 'string') version = health.version;
-    setStatus('active');
-    connectEvents(baseUrl, gen);
+    if (typeof health.version === 'string') runtime.version = health.version;
+    setProjectStatus(runtime, 'active');
+    connectEvents(runtime, gen);
 
     return currentState();
   } catch (err) {
-    if (gen === generation && !disposed) {
-      setStatus('error', errorMessage(err));
+    if (runtime.generation === gen) {
+      setProjectStatus(runtime, 'error', errorMessage(err));
     }
     return currentState();
   }
@@ -456,33 +553,36 @@ async function startServer(): Promise<OfficeState> {
 
 /* -------------------------------- SSE ---------------------------------- */
 
-function forwardEvent(envelope: EventEnvelope): void {
-  broadcast('office:event', envelope);
+function forwardEvent(workspace: string, envelope: EventEnvelope): void {
+  broadcast('office:event', { ...envelope, workspace });
 }
 
-function handleSseFrame(frame: string): void {
+function handleSseFrame(workspace: string, frame: string): void {
   const parsed = parseSseFrame(frame);
   if (parsed && typeof parsed === 'object' && typeof (parsed as EventEnvelope).type === 'string') {
-    forwardEvent(parsed as EventEnvelope);
+    forwardEvent(workspace, parsed as EventEnvelope);
   }
 }
 
-function scheduleReconnect(baseUrl: string, gen: number, attempt: number): void {
-  if (disposed || gen !== generation) return;
+function scheduleReconnect(runtime: ProjectRuntime, gen: number, attempt: number): void {
+  if (quitting || runtime.generation !== gen) return;
   const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_MIN_MS * 2 ** attempt);
-  if (reconnectTimer) clearTimeout(reconnectTimer);
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    connectEvents(baseUrl, gen, attempt + 1);
+  if (runtime.reconnectTimer) clearTimeout(runtime.reconnectTimer);
+  runtime.reconnectTimer = setTimeout(() => {
+    runtime.reconnectTimer = null;
+    connectEvents(runtime, gen, attempt + 1);
   }, delay);
-  reconnectTimer.unref?.();
+  runtime.reconnectTimer.unref?.();
 }
 
-function connectEvents(baseUrl: string, gen: number, attempt = 0): void {
-  if (disposed || gen !== generation) return;
+function connectEvents(runtime: ProjectRuntime, gen: number, attempt = 0): void {
+  if (quitting || runtime.generation !== gen) return;
+
+  const baseUrl = runtime.serverUrl;
+  if (!baseUrl) return;
 
   const controller = new AbortController();
-  sseAbort = controller;
+  runtime.sseAbort = controller;
 
   void (async () => {
     try {
@@ -492,7 +592,7 @@ function connectEvents(baseUrl: string, gen: number, attempt = 0): void {
       });
       if (!res.ok || !res.body) throw new Error(`SSE connection failed (HTTP ${res.status})`);
 
-      if (gen === generation) setStatus('active');
+      if (runtime.generation === gen) setProjectStatus(runtime, 'active');
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -504,28 +604,117 @@ function connectEvents(baseUrl: string, gen: number, attempt = 0): void {
         buffer += decoder.decode(value, { stream: true });
         const { frames, rest } = extractSseFrames(buffer);
         buffer = rest;
-        for (const frame of frames) handleSseFrame(frame);
+        for (const frame of frames) handleSseFrame(runtime.workspace, frame);
       }
 
       throw new Error('SSE stream ended');
     } catch (err) {
-      if (controller.signal.aborted || disposed || gen !== generation) return;
-      setStatus('disconnected', errorMessage(err));
-      scheduleReconnect(baseUrl, gen, attempt);
+      if (controller.signal.aborted || quitting || runtime.generation !== gen) return;
+      setProjectStatus(runtime, 'disconnected', errorMessage(err));
+      scheduleReconnect(runtime, gen, attempt);
     } finally {
-      if (sseAbort === controller) sseAbort = null;
+      if (runtime.sseAbort === controller) runtime.sseAbort = null;
     }
   })();
 }
 
+/* ------------------------------ projects ------------------------------- */
+
+async function validateProjectDir(directory: unknown): Promise<string> {
+  if (typeof directory !== 'string' || directory.length === 0) {
+    throw new Error('Invalid workspace directory');
+  }
+  const stat = await fs.stat(directory).catch(() => null);
+  if (!stat?.isDirectory()) {
+    throw new Error(`Not a directory: ${directory}`);
+  }
+  return normalizeWorkspace(directory);
+}
+
+async function openProject(directory: unknown): Promise<OfficeState> {
+  const resolved = await validateProjectDir(directory);
+  if (!approvedWorkspaces.has(resolved)) {
+    throw new Error(`Workspace not approved: ${resolved}. Choose it with the folder picker first.`);
+  }
+  if (!openWorkspaces.includes(resolved)) {
+    if (openWorkspaces.length >= MAX_OPEN_PROJECTS) {
+      throw new Error(`At most ${MAX_OPEN_PROJECTS} projects can be open at once`);
+    }
+    openWorkspaces.push(resolved);
+  }
+  runtimeFor(resolved);
+  activeWorkspace = resolved;
+  rememberWorkspace(resolved);
+  await persistWorkspace();
+  await startProject(resolved);
+  broadcastState();
+  return currentState();
+}
+
+async function activateProject(directory: unknown): Promise<OfficeState> {
+  const resolved = await validateProjectDir(directory);
+  if (!openWorkspaces.includes(resolved)) {
+    if (openWorkspaces.length >= MAX_OPEN_PROJECTS) {
+      throw new Error(`At most ${MAX_OPEN_PROJECTS} projects can be open at once`);
+    }
+    openWorkspaces.push(resolved);
+  }
+  const runtime = runtimeFor(resolved);
+  activeWorkspace = resolved;
+  rememberWorkspace(resolved);
+  await persistWorkspace();
+  if (runtime.status !== 'active' && runtime.status !== 'starting') {
+    await startProject(resolved);
+  } else {
+    broadcastState();
+  }
+  return currentState();
+}
+
+async function closeProject(directory: unknown): Promise<OfficeState> {
+  const resolved = await normalizeWorkspace(typeof directory === 'string' ? directory : '');
+  if (!openWorkspaces.includes(resolved)) return currentState();
+
+  const runtime = projects.get(resolved) ?? runtimeFor(resolved);
+  await stopProject(runtime, true);
+
+  openWorkspaces = openWorkspaces.filter((ws) => ws !== resolved);
+  if (activeWorkspace === resolved) {
+    activeWorkspace = openWorkspaces[0] ?? '';
+    if (activeWorkspace) await startProject(activeWorkspace);
+  }
+
+  await persistWorkspace();
+  broadcastState();
+  return currentState();
+}
+
+async function startActive(): Promise<void> {
+  if (activeWorkspace) {
+    await startProject(activeWorkspace);
+  } else {
+    broadcastState();
+  }
+}
+
+/** Resolve a workspace argument to an open project directory (or active). */
+async function resolveProjectDir(workspace?: string): Promise<string | null> {
+  const dir =
+    typeof workspace === 'string' && workspace.length > 0
+      ? await normalizeWorkspace(workspace)
+      : activeWorkspace;
+  if (!dir || !openWorkspaces.includes(dir)) return null;
+  return dir;
+}
+
 /* -------------------------------- config -------------------------------- */
 
-function configPath(kind: ConfigKind): string {
+function configPath(kind: ConfigKind, workspace: string): string {
   return resolveConfigPath(kind, workspace, os.homedir(), existsSync);
 }
 
-async function readConfig(kind: ConfigKind): Promise<ConfigFileInfo> {
-  const filePath = configPath(kind);
+async function readConfig(kind: ConfigKind, workspace: string): Promise<ConfigFileInfo> {
+  const filePath = configPath(kind, workspace);
   try {
     const info = await readConfigFile(filePath);
     return { kind, ...info };
@@ -534,8 +723,12 @@ async function readConfig(kind: ConfigKind): Promise<ConfigFileInfo> {
   }
 }
 
-async function writeConfig(kind: ConfigKind, data: Record<string, unknown>): Promise<ConfigWriteResult> {
-  return writeConfigFile(configPath(kind), data);
+async function writeConfig(
+  kind: ConfigKind,
+  data: Record<string, unknown>,
+  workspace: string,
+): Promise<ConfigWriteResult> {
+  return writeConfigFile(configPath(kind, workspace), data);
 }
 
 /* --------------------------------- IPC ---------------------------------- */
@@ -559,7 +752,13 @@ function registerIpc(): void {
 
   ipcMain.handle(
     'office:request',
-    async (event, method: HttpMethod, reqPath: string, body?: unknown): Promise<BridgeResponse> => {
+    async (
+      event,
+      method: HttpMethod,
+      reqPath: string,
+      body?: unknown,
+      workspace?: string,
+    ): Promise<BridgeResponse> => {
       assertTrustedSender(event);
       const fail = (error: string, statusCode = 0): BridgeResponse => ({ ok: false, status: statusCode, data: null, error });
       try {
@@ -569,9 +768,22 @@ function registerIpc(): void {
         if (!ALLOWED_METHODS.includes(method)) {
           return fail(`Unsupported method: ${String(method)}`);
         }
-        const baseUrl = serverUrl;
+
+        let target: ProjectRuntime | undefined;
+        if (typeof workspace === 'string' && workspace.length > 0) {
+          const resolved = await normalizeWorkspace(workspace);
+          target = projects.get(resolved);
+          if (!target || !openWorkspaces.includes(resolved)) {
+            return fail('Project is not open');
+          }
+        } else {
+          target = activeRuntime();
+        }
+        if (!target) return fail('OpenCode server is not available');
+
+        const baseUrl = target.serverUrl;
         if (!baseUrl) return fail('OpenCode server is not available');
-        if (status === 'starting') return fail('OpenCode server is still starting');
+        if (target.status === 'starting') return fail('OpenCode server is still starting');
 
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -641,74 +853,111 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle('office:set-workspace', async (event, directory: string): Promise<OfficeState> => {
+  ipcMain.handle('office:open-project', async (event, directory: unknown): Promise<OfficeState> => {
     assertTrustedSender(event);
-    try {
-      if (typeof directory !== 'string' || directory.length === 0) {
-        setStatus('error', 'Invalid workspace directory');
-        return currentState();
-      }
-      const stat = await fs.stat(directory).catch(() => null);
-      if (!stat?.isDirectory()) {
-        setStatus('error', `Not a directory: ${directory}`);
-        return currentState();
-      }
-      const resolved = await normalizeWorkspace(directory);
-      if (!approvedWorkspaces.has(resolved)) {
-        setStatus('error', `Workspace not approved: ${resolved}. Choose it with the folder picker first.`);
-        return currentState();
-      }
-      if (resolved !== workspace) {
-        workspace = resolved;
-        rememberWorkspace(workspace);
-        await persistWorkspace();
-      } else {
-        rememberWorkspace(workspace);
-      }
-      return await startServer();
-    } catch (err) {
-      setStatus('error', errorMessage(err));
-      return currentState();
-    }
+    return openProject(directory);
   });
 
-  ipcMain.handle('office:restart-server', async (event): Promise<OfficeState> => {
+  ipcMain.handle('office:activate-project', async (event, directory: unknown): Promise<OfficeState> => {
     assertTrustedSender(event);
-    try {
-      return await startServer();
-    } catch (err) {
-      setStatus('error', errorMessage(err));
-      return currentState();
-    }
+    return activateProject(directory);
   });
 
-  ipcMain.handle('office:read-config', async (event, kind: ConfigKind): Promise<ConfigFileInfo> => {
+  ipcMain.handle('office:close-project', async (event, directory: unknown): Promise<OfficeState> => {
     assertTrustedSender(event);
-    if (kind !== 'slim' && kind !== 'omo') {
-      return { kind: kind === 'omo' ? 'omo' : 'slim', path: '', exists: false, data: null, error: `Unknown config kind: ${String(kind)}` };
+    return closeProject(directory);
+  });
+
+  // Back-compat alias: opening a workspace now opens a project and activates it.
+  ipcMain.handle('office:set-workspace', async (event, directory: unknown): Promise<OfficeState> => {
+    assertTrustedSender(event);
+    return openProject(directory);
+  });
+
+  ipcMain.handle('office:restart-server', async (event, workspace?: string): Promise<OfficeState> => {
+    assertTrustedSender(event);
+    let target: ProjectRuntime | undefined;
+    if (typeof workspace === 'string' && workspace.length > 0) {
+      target = projects.get(await normalizeWorkspace(workspace));
+    } else {
+      target = activeRuntime();
     }
-    try {
-      return await readConfig(kind);
-    } catch (err) {
-      return { kind, path: '', exists: false, data: null, error: errorMessage(err) };
-    }
+    if (!target) return currentState();
+    return startProject(target.workspace);
   });
 
   ipcMain.handle(
+    'office:read-config',
+    async (event, kind: ConfigKind, workspace?: string): Promise<ConfigFileInfo> => {
+      assertTrustedSender(event);
+      if (kind !== 'slim' && kind !== 'omo') {
+        return { kind: kind === 'omo' ? 'omo' : 'slim', path: '', exists: false, data: null, error: `Unknown config kind: ${String(kind)}` };
+      }
+      const dir = await resolveProjectDir(workspace);
+      if (!dir) {
+        return { kind, path: '', exists: false, data: null, error: 'Project is not open' };
+      }
+      try {
+        return await readConfig(kind, dir);
+      } catch (err) {
+        return { kind, path: '', exists: false, data: null, error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle(
     'office:write-config',
-    async (event, kind: ConfigKind, data: Record<string, unknown>): Promise<ConfigWriteResult> => {
+    async (
+      event,
+      kind: ConfigKind,
+      data: Record<string, unknown>,
+      workspace?: string,
+    ): Promise<ConfigWriteResult> => {
       assertTrustedSender(event);
       if (kind !== 'slim' && kind !== 'omo') {
         return { ok: false, path: '', error: `Unknown config kind: ${String(kind)}` };
       }
+      const dir = await resolveProjectDir(workspace);
+      if (!dir) {
+        return { ok: false, path: '', error: 'Project is not open' };
+      }
       if (!data || typeof data !== 'object' || Array.isArray(data)) {
-        return { ok: false, path: configPath(kind), error: 'Config data must be a JSON object' };
+        return { ok: false, path: configPath(kind, dir), error: 'Config data must be a JSON object' };
       }
       try {
-        return await writeConfig(kind, data);
+        return await writeConfig(kind, data, dir);
       } catch (err) {
-        return { ok: false, path: configPath(kind), error: errorMessage(err) };
+        return { ok: false, path: configPath(kind, dir), error: errorMessage(err) };
       }
+    },
+  );
+
+  // Workspace file read/write for the editor. Both are confined to the
+  // target project by `workspace-file.ts` (realpath containment, size limits,
+  // regular files only) and validated here before any I/O.
+  ipcMain.handle('office:read-file', async (event, relPath: unknown, workspace?: string) => {
+    assertTrustedSender(event);
+    if (typeof relPath !== 'string' || relPath.length === 0) {
+      throw new Error('Invalid file path');
+    }
+    const dir = await resolveProjectDir(workspace);
+    if (!dir) throw new Error('Project is not open');
+    return readWorkspaceFile(dir, relPath);
+  });
+
+  ipcMain.handle(
+    'office:write-file',
+    async (event, relPath: unknown, content: unknown, workspace?: string) => {
+      assertTrustedSender(event);
+      if (typeof relPath !== 'string' || relPath.length === 0) {
+        throw new Error('Invalid file path');
+      }
+      if (typeof content !== 'string') {
+        throw new Error('Invalid file content');
+      }
+      const dir = await resolveProjectDir(workspace);
+      if (!dir) throw new Error('Project is not open');
+      return writeWorkspaceFile(dir, relPath, content);
     },
   );
 }
@@ -767,6 +1016,8 @@ function createWindow(): void {
   });
 
   mainWindow.once('ready-to-show', () => {
+    // E2E runs headless: keep the window hidden so tests never steal focus.
+    if (process.env.OFFICE_E2E_HEADLESS === '1') return;
     mainWindow?.show();
   });
 
@@ -826,17 +1077,19 @@ app.whenReady().then(async () => {
   await resolveInitialWorkspace();
   registerIpc();
   createWindow();
-  void startServer();
+  void startActive();
 });
 
 app.on('before-quit', (event) => {
   if (quitting) return;
   quitting = true;
-  disposed = true;
   event.preventDefault();
-  void stopServer().finally(() => app.quit());
+  void Promise.all([...projects.values()].map((runtime) => stopProject(runtime, false)))
+    .finally(() => app.quit());
 });
 
 process.on('exit', () => {
-  if (child) killChildTree(child, true);
+  for (const runtime of projects.values()) {
+    if (runtime.child) killChildTree(runtime.child, true);
+  }
 });

@@ -19,6 +19,9 @@ vi.mock('../../../src/lib/office', () => ({
   restartServer: vi.fn(),
   getUsage: vi.fn(),
   pickWorkspace: vi.fn(),
+  openProject: vi.fn(),
+  activateProject: vi.fn(),
+  closeProject: vi.fn(),
   setWorkspace: vi.fn(),
   readConfig: vi.fn(),
   writeConfig: vi.fn(),
@@ -28,6 +31,9 @@ import * as office from '../../../src/lib/office';
 
 beforeEach(() => {
   vi.mocked(office.pickWorkspace).mockReset();
+  vi.mocked(office.openProject).mockReset();
+  vi.mocked(office.activateProject).mockReset();
+  vi.mocked(office.closeProject).mockReset();
   vi.mocked(office.setWorkspace).mockReset();
   vi.mocked(office.restartServer).mockReset();
   vi.mocked(office.getUsage).mockReset();
@@ -113,8 +119,9 @@ describe('TopBar', () => {
     expect(within(menu).getByTestId('workspace-current')).toHaveTextContent(/active/i);
   });
 
-  it('switches through a recent workspace and clears stale state', async () => {
+  it('switches through a recent workspace and keeps global caches', async () => {
     useStore.setState({
+      activeWorkspace: '/ws-alpha',
       sessions: [
         {
           id: 'ses_old',
@@ -128,10 +135,12 @@ describe('TopBar', () => {
       selectedSession: 'ses_old',
       messages: { ses_old: [] },
     });
-    vi.mocked(office.setWorkspace).mockResolvedValue({
+    vi.mocked(office.openProject).mockResolvedValue({
       status: 'active',
       serverUrl: 'http://y',
       workspace: '/ws-beta',
+      activeWorkspace: '/ws-beta',
+      projects: [{ workspace: '/ws-beta', status: 'active', serverUrl: 'http://y', port: 2 }],
       port: 2,
       recentWorkspaces: ['/ws-beta', '/ws-alpha', '/ws-gamma'],
     });
@@ -142,20 +151,23 @@ describe('TopBar', () => {
     const menu = screen.getByTestId('workspace-menu');
     await user.click(within(menu).getAllByTestId('workspace-item')[1]);
 
-    await waitFor(() => expect(office.setWorkspace).toHaveBeenCalledWith('/ws-beta'));
+    await waitFor(() => expect(office.openProject).toHaveBeenCalledWith('/ws-beta'));
     await waitFor(() => expect(useStore.getState().office?.workspace).toBe('/ws-beta'));
     expect(useStore.getState().sessions).toEqual([]);
     expect(useStore.getState().selectedSession).toBeNull();
-    expect(useStore.getState().messages).toEqual({});
+    // Transcripts are keyed by session and survive a project switch.
+    expect(useStore.getState().messages).toEqual({ ses_old: [] });
     expect(screen.queryByTestId('workspace-menu')).not.toBeInTheDocument();
   });
 
   it('only Browse launches the native folder picker', async () => {
     vi.mocked(office.pickWorkspace).mockResolvedValue('/ws-new');
-    vi.mocked(office.setWorkspace).mockResolvedValue({
+    vi.mocked(office.openProject).mockResolvedValue({
       status: 'active',
       serverUrl: 'http://z',
       workspace: '/ws-new',
+      activeWorkspace: '/ws-new',
+      projects: [{ workspace: '/ws-new', status: 'active', serverUrl: 'http://z', port: 3 }],
       port: 3,
       recentWorkspaces: ['/ws-new', '/ws-alpha'],
     });
@@ -166,7 +178,7 @@ describe('TopBar', () => {
     await user.click(screen.getByTestId('workspace-browse'));
 
     await waitFor(() => expect(office.pickWorkspace).toHaveBeenCalledOnce());
-    await waitFor(() => expect(office.setWorkspace).toHaveBeenCalledWith('/ws-new'));
+    await waitFor(() => expect(office.openProject).toHaveBeenCalledWith('/ws-new'));
   });
 
   it('does nothing when the folder picker is cancelled', async () => {
@@ -177,7 +189,7 @@ describe('TopBar', () => {
     await user.click(screen.getByTestId('workspace-browse'));
 
     await waitFor(() => expect(office.pickWorkspace).toHaveBeenCalled());
-    expect(office.setWorkspace).not.toHaveBeenCalled();
+    expect(office.openProject).not.toHaveBeenCalled();
   });
 
   it('closes the workspace menu with Escape', async () => {

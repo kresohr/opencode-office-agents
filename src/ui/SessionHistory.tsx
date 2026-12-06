@@ -1,28 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../state/store';
-import {
-  agentLabel,
-  relativeTime,
-  sessionInWorkspace,
-} from '../lib/format';
+import { agentLabel, sessionInWorkspace } from '../lib/format';
 import type { OpencodeSession } from '../lib/office';
-
-/** Compact token/cost hint; returns '' when the session has no usage yet. */
-function usageHint(session: OpencodeSession): string {
-  const bits: string[] = [];
-  const tokens = session.tokens;
-  if (tokens) {
-    const total =
-      (tokens.input ?? 0) + (tokens.output ?? 0) + (tokens.reasoning ?? 0);
-    if (total > 0) {
-      bits.push(total >= 1000 ? `${(total / 1000).toFixed(total >= 10_000 ? 0 : 1)}k tok` : `${total} tok`);
-    }
-  }
-  if (typeof session.cost === 'number' && session.cost > 0) {
-    bits.push(`$${session.cost < 0.01 ? session.cost.toFixed(3) : session.cost.toFixed(2)}`);
-  }
-  return bits.join(' · ');
-}
+import { Icon } from './Icon';
 
 /** Ids of a session plus every descendant reachable through `parentID`. */
 function descendantIds(rootId: string, list: OpencodeSession[]): Set<string> {
@@ -111,7 +91,8 @@ export function SessionHistory() {
     return () => clearTimeout(t);
   }, [historyOpen, refreshSessions]);
 
-  // Click outside closes.
+  // Click outside closes. The composer's Sessions button owns this popover;
+  // rail navigation no longer opens it.
   useEffect(() => {
     if (!historyOpen) return;
     const onDown = (e: PointerEvent) => {
@@ -169,69 +150,24 @@ export function SessionHistory() {
   const renderRow = (session: OpencodeSession) => {
     const idx = rows.findIndex((s) => s.id === session.id);
     const isSelected = session.id === selectedSession;
-    const hint = usageHint(session);
-    const when = relativeTime(session.time?.updated ?? session.time?.created);
+    const label = session.title || agentLabel(session);
     return (
-      <div
+      <button
         key={session.id}
+        ref={(el) => {
+          rowRefs.current[session.id] = el;
+        }}
+        type="button"
+        role="option"
+        aria-selected={isSelected}
+        data-testid="session-history-item"
+        data-session-id={session.id}
         className={`session-history-item${isSelected ? ' is-active' : ''}${idx === activeIdx ? ' is-hover' : ''}`}
-        style={{ display: 'flex', alignItems: 'flex-start', gap: 6, overflow: 'hidden' }}
         onMouseEnter={() => setActiveIdx(idx)}
+        onClick={() => activate(session.id)}
       >
-        <button
-          ref={(el) => {
-            rowRefs.current[session.id] = el;
-          }}
-          type="button"
-          role="option"
-          aria-selected={isSelected}
-          data-testid="session-history-item"
-          data-session-id={session.id}
-          style={{ flex: 1, minWidth: 0, textAlign: 'left', background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0 }}
-          onClick={() => activate(session.id)}
-        >
-          <span className="session-history-dot" aria-hidden="true" />
-          <span className="session-history-main" style={{ minWidth: 0 }}>
-            <span className="session-history-row1" style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
-              <span className="ellipsis session-history-name" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={session.title || agentLabel(session)}>
-                {session.title || agentLabel(session)}
-              </span>
-              {session.parentID && <span className="session-history-sub">SUB</span>}
-              {isSelected && <span className="session-history-current">ACTIVE</span>}
-              <span
-                role="button"
-                tabIndex={0}
-                data-testid="session-open-in-tab"
-                data-session-id={session.id}
-                className="btn btn-ghost"
-                style={{ fontSize: 8, whiteSpace: 'nowrap', padding: '0 4px', marginLeft: 'auto', flexShrink: 0 }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeHistory();
-                  openSession(session.id);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key !== 'Enter' && e.key !== ' ') return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  closeHistory();
-                  openSession(session.id);
-                }}
-                title="Open in new tab"
-              >
-                NEW TAB
-              </span>
-            </span>
-            <span className="session-history-row2">
-              <span className="ellipsis session-history-agent">{agentLabel(session)}</span>
-              <span className="session-history-meta">
-                {when}
-                {hint ? ` · ${hint}` : ''}
-              </span>
-            </span>
-          </span>
-        </button>
-      </div>
+        <span className="session-history-name">{label}</span>
+      </button>
     );
   };
 
@@ -245,7 +181,9 @@ export function SessionHistory() {
         aria-expanded={historyOpen}
         onClick={toggleHistory}
       >
-        SESSIONS <span aria-hidden="true">▾</span>
+        <Icon name="history" size={13} />
+        Sessions
+        <Icon name="chevron-down" size={11} />
       </button>
 
       {historyOpen && (

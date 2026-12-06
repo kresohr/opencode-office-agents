@@ -9,6 +9,8 @@ import type {
   OfficeBridge,
   OfficeState,
   UsageProvider,
+  WorkspaceFileContent,
+  WorkspaceFileSaveResult,
 } from '../src/shared/types';
 
 /**
@@ -35,21 +37,50 @@ const api: OfficeBridge = {
     };
   },
 
-  request: <T = unknown>(method: HttpMethod, path: string, body?: unknown): Promise<BridgeResponse<T>> =>
-    ipcRenderer.invoke('office:request', method, path, body),
+  request: <T = unknown>(
+    method: HttpMethod,
+    path: string,
+    body?: unknown,
+    workspace?: string,
+  ): Promise<BridgeResponse<T>> =>
+    ipcRenderer.invoke('office:request', method, path, body, workspace),
 
   pickWorkspace: (): Promise<string | null> => ipcRenderer.invoke('office:pick-workspace'),
 
-  setWorkspace: (directory: string): Promise<OfficeState> => ipcRenderer.invoke('office:set-workspace', directory),
+  openProject: (directory: string): Promise<OfficeState> =>
+    ipcRenderer.invoke('office:open-project', directory),
 
-  restartServer: (): Promise<OfficeState> => ipcRenderer.invoke('office:restart-server'),
+  activateProject: (directory: string): Promise<OfficeState> =>
+    ipcRenderer.invoke('office:activate-project', directory),
+
+  closeProject: (directory: string): Promise<OfficeState> =>
+    ipcRenderer.invoke('office:close-project', directory),
+
+  setWorkspace: (directory: string): Promise<OfficeState> =>
+    ipcRenderer.invoke('office:open-project', directory),
+
+  restartServer: (workspace?: string): Promise<OfficeState> =>
+    ipcRenderer.invoke('office:restart-server', workspace),
 
   getUsage: (provider: UsageProvider) => ipcRenderer.invoke('office:get-usage', provider),
 
-  readConfig: (kind: ConfigKind): Promise<ConfigFileInfo> => ipcRenderer.invoke('office:read-config', kind),
+  readConfig: (kind: ConfigKind, workspace?: string): Promise<ConfigFileInfo> =>
+    ipcRenderer.invoke('office:read-config', kind, workspace),
 
-  writeConfig: (kind: ConfigKind, data: Record<string, unknown>): Promise<ConfigWriteResult> =>
-    ipcRenderer.invoke('office:write-config', kind, data),
+  writeConfig: (
+    kind: ConfigKind,
+    data: Record<string, unknown>,
+    workspace?: string,
+  ): Promise<ConfigWriteResult> => ipcRenderer.invoke('office:write-config', kind, data, workspace),
+
+  readWorkspaceFile: (path: string, workspace?: string): Promise<WorkspaceFileContent> =>
+    ipcRenderer.invoke('office:read-file', path, workspace),
+
+  writeWorkspaceFile: (
+    path: string,
+    content: string,
+    workspace?: string,
+  ): Promise<WorkspaceFileSaveResult> => ipcRenderer.invoke('office:write-file', path, content, workspace),
 };
 
 contextBridge.exposeInMainWorld('office', api);

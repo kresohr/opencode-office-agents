@@ -11,8 +11,12 @@
  *   POST /session/:id/prompt_async     (rejects sessions from another directory)
  *   POST /session/:id/abort
  *   POST /session/:id/permissions/:pid
+ *   POST /question/:requestID/reply
+ *   POST /question/:requestID/reject
+ *   GET  /file?path=
  *   GET  /find/file?query=
  *   POST /__control/permission         (emit permission.asked)
+ *   POST /__control/question           (emit question.asked)
  *   POST /__control/event              (emit an arbitrary event)
  *   GET  /__control/state              (inspect prompts/replies)
  *
@@ -41,7 +45,8 @@ const emptyState = () => ({
   replies: [],
   aborts: [],
   permissions: [],
-  counters: { ses: 0, msg: 0, prt: 0, per: 0, evt: 0 },
+  questions: [],
+  counters: { ses: 0, msg: 0, prt: 0, per: 0, que: 0, evt: 0 },
 });
 
 function loadState() {
@@ -58,7 +63,7 @@ function save() {
 }
 function nextId(kind) {
   state.counters[kind] = (state.counters[kind] || 0) + 1;
-  const prefix = { ses: 'ses_mock', msg: 'msg_mock', prt: 'prt_mock', per: 'per_mock', evt: 'evt_mock' }[kind];
+  const prefix = { ses: 'ses_mock', msg: 'msg_mock', prt: 'prt_mock', per: 'per_mock', que: 'que_mock', evt: 'evt_mock' }[kind];
   return `${prefix}${state.counters[kind]}`;
 }
 const now = () => Date.now();
@@ -192,6 +197,49 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { directory: cwd, worktree: cwd, home: os.homedir(), config: path.join(os.homedir(), '.config', 'opencode'), state: stateDir });
   }
 
+  if (method === 'GET' && pathname === '/file') {
+    const requested = url.searchParams.get('path') || '';
+    const root = fs.realpathSync(cwd);
+    const target = path.resolve(root, requested);
+    const relativeTarget = path.relative(root, target);
+    if (relativeTarget.startsWith('..') || path.isAbsolute(relativeTarget)) {
+      return json(res, 400, { name: 'BadRequest', message: 'Path is outside the workspace' });
+    }
+    let stat;
+    try {
+      stat = fs.statSync(target);
+    } catch {
+      return json(res, 404, { name: 'NotFound', message: `Directory not found: ${requested}` });
+    }
+    if (!stat.isDirectory()) {
+      return json(res, 400, { name: 'BadRequest', message: 'Path is not a directory' });
+    }
+    let dirents = [];
+    try {
+      dirents = fs.readdirSync(target, { withFileTypes: true });
+    } catch {
+      return json(res, 500, { name: 'IOError', message: 'Could not read directory' });
+    }
+    const entries = dirents
+      .filter((entry) => entry.isDirectory() || entry.isFile())
+      .map((entry) => {
+        const absolute = path.join(target, entry.name);
+        const relative = path
+          .relative(root, absolute)
+          .split(path.sep)
+          .join('/');
+        const type = entry.isDirectory() ? 'directory' : 'file';
+        return {
+          name: entry.name,
+          path: type === 'directory' ? `${relative}/` : relative,
+          absolute,
+          type,
+          ignored: false,
+        };
+      });
+    return json(res, 200, entries);
+  }
+
   if (method === 'GET' && pathname === '/session') {
     const sessions = [...state.sessions].sort((a, b) => b.time.updated - a.time.updated);
     return json(res, 200, sessions);
@@ -318,6 +366,26 @@ const server = http.createServer(async (req, res) => {
     return json(res, 204, undefined);
   }
 
+  const questionMatch = pathname.match(/^\/question\/([^/]+)\/(reply|reject)$/);
+  if (questionMatch && method === 'POST') {
+    const requestID = decodeURIComponent(questionMatch[1]);
+    const action = questionMatch[2];
+    const stored = state.questions.find((question) => question.id === requestID);
+    if (!stored) return json(res, 404, { name: 'NotFound', message: `Question not found: ${requestID}` });
+    const sessionID = stored.sessionID;
+    if (action === 'reply') {
+      const body = await readBody(req);
+      state.replies.push({ at: now(), sessionID, requestID, kind: 'question', answers: body.answers });
+      save();
+      emit('question.replied', { sessionID, requestID, answers: body.answers });
+    } else {
+      state.replies.push({ at: now(), sessionID, requestID, kind: 'question', rejected: true });
+      save();
+      emit('question.rejected', { sessionID, requestID });
+    }
+    return json(res, 204, undefined);
+  }
+
   if (method === 'GET' && pathname === '/find/file') {
     const query = (url.searchParams.get('query') || '').toLowerCase();
     const files = listFiles(cwd).filter((f) => !query || f.toLowerCase().includes(query));
@@ -340,6 +408,32 @@ const server = http.createServer(async (req, res) => {
     save();
     emit('permission.asked', permission);
     return json(res, 200, permission);
+  }
+
+  if (method === 'POST' && pathname === '/__control/question') {
+    const body = await readBody(req);
+    const id = nextId('que');
+    const question = {
+      id,
+      sessionID: body.sessionID,
+      questions:
+        body.questions || [
+          {
+            question: 'Which option should the agent use?',
+            header: 'Choice',
+            options: [
+              { label: 'Option A', description: 'The first option' },
+              { label: 'Option B', description: 'The second option' },
+            ],
+            multiple: false,
+            custom: false,
+          },
+        ],
+    };
+    state.questions.push(question);
+    save();
+    emit('question.asked', question);
+    return json(res, 200, question);
   }
 
   if (method === 'POST' && pathname === '/__control/event') {

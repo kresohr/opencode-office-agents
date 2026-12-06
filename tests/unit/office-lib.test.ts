@@ -9,7 +9,9 @@ import {
   onEvent,
   onState,
   readConfig,
+  rejectQuestion,
   replyPermission,
+  replyQuestion,
   request,
   setWorkspace,
   writeConfig,
@@ -108,6 +110,17 @@ describe('renderer bridge helpers', () => {
     expect(b.request).toHaveBeenCalledWith('POST', '/session/ses_1/abort', undefined);
     await replyPermission('ses_1', 'per_1', 'always');
     expect(b.request).toHaveBeenCalledWith('POST', '/session/ses_1/permissions/per_1', { response: 'always' });
+  });
+
+  it('uses the top-level question reply and reject endpoints', async () => {
+    const b = bridge();
+    (window as unknown as { office: OfficeBridge }).office = b;
+    await replyQuestion('ses_1', 'que_1', [['A']]);
+    expect(b.request).toHaveBeenCalledWith('POST', '/question/que_1/reply', {
+      answers: [['A']],
+    });
+    await rejectQuestion('ses_1', 'que_1');
+    expect(b.request).toHaveBeenCalledWith('POST', '/question/que_1/reject', undefined);
   });
 
   it('delegates config read/write and workspace switching', async () => {

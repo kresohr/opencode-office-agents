@@ -46,6 +46,20 @@ function active(workspace = WS_A): OfficeState {
   return { status: 'active', serverUrl: 'http://x', workspace, port: 1 };
 }
 
+/** A multi-project snapshot with the given active workspace and open projects. */
+function withProjects(activeWorkspace: string, workspaces: string[]): OfficeState {
+  return {
+    ...active(activeWorkspace),
+    activeWorkspace,
+    projects: workspaces.map((workspace) => ({
+      workspace,
+      status: 'active' as const,
+      serverUrl: 'http://x',
+      port: 1,
+    })),
+  };
+}
+
 const providers: ProvidersResponse = {
   providers: [{ id: 'opencode-go', name: 'Go', models: { m: { id: 'm', name: 'M' } } }],
   default: { 'opencode-go': 'm' },
@@ -75,6 +89,7 @@ beforeEach(async () => {
     messages: {},
     busySessions: {},
     permissions: [],
+    questions: [],
     autoApprove: false,
     mode: '',
     model: null,
@@ -89,11 +104,13 @@ beforeEach(async () => {
 });
 
 describe('syncOffice / workspace switching', () => {
-  it('clears project-scoped state immediately when the workspace changes', async () => {
+  it('keeps other projects and global caches while switching the active view', async () => {
     store.setState({
       office: active(WS_A),
+      activeWorkspace: WS_A,
       sessions: [session('ses_a')],
       selectedSession: 'ses_a',
+      openTabs: ['ses_a'],
       messages: { ses_a: [] },
       permissions: [{ id: 'per_1', sessionID: 'ses_a', permission: 'bash', patterns: [], metadata: {} }],
       mode: 'orchestrator',
@@ -103,17 +120,22 @@ describe('syncOffice / workspace switching', () => {
     });
     stubWorkspaceData([{ name: 'orchestrator', mode: 'primary' }], [session('ses_b', { directory: WS_B })]);
 
-    store.getState().syncOffice(active(WS_B));
+    store.getState().syncOffice(withProjects(WS_B, [WS_A, WS_B]));
 
     const s = store.getState();
     expect(s.office?.workspace).toBe(WS_B);
+    expect(s.activeWorkspace).toBe(WS_B);
+    // The active view starts empty until its own data loads.
     expect(s.sessions).toEqual([]);
     expect(s.selectedSession).toBeNull();
-    expect(s.messages).toEqual({});
-    expect(s.permissions).toEqual([]);
+    // Global caches survive and the previous project's view is retained.
+    expect(s.messages).toEqual({ ses_a: [] });
+    expect(s.permissions).toHaveLength(1);
+    expect(s.historyOpen).toBe(true);
+    expect(s.projectViews[WS_A].sessions.map((x) => x.id)).toEqual(['ses_a']);
+    expect(s.projectViews[WS_B].sessions).toEqual([]);
     expect(s.mode).toBe('');
     expect(s.model).toBeNull();
-    expect(s.historyOpen).toBe(false);
     expect(s.ready).toBe(false);
   });
 
@@ -420,15 +442,14 @@ describe('busySessions', () => {
     expect(store.getState().busySessions.ses_a).toBe(false);
   });
 
-  it('resets busy state when the workspace changes or a force sync runs', () => {
-    store.setState({ office: active(WS_A), busySessions: { ses_a: true } });
+  it('keeps busy state across project switches and force syncs', () => {
+    store.setState({ office: active(WS_A), activeWorkspace: WS_A, busySessions: { ses_a: true } });
     stubWorkspaceData();
-    store.getState().syncOffice(active(WS_B));
-    expect(store.getState().busySessions).toEqual({});
+    store.getState().syncOffice(withProjects(WS_B, [WS_A, WS_B]));
+    expect(store.getState().busySessions).toEqual({ ses_a: true });
 
-    store.setState({ office: active(WS_A), busySessions: { ses_b: true } });
-    store.getState().syncOffice(active(WS_A), true);
-    expect(store.getState().busySessions).toEqual({});
+    store.getState().syncOffice(withProjects(WS_A, [WS_A, WS_B]), true);
+    expect(store.getState().busySessions).toEqual({ ses_a: true });
   });
 });
 
@@ -449,21 +470,21 @@ describe('openSession / loadMessages / prefetch', () => {
     expect(store.getState().selectedSession).toBe('ses_a');
   });
 
-  it('drops a transcript fetch that resolves after a workspace switch', async () => {
+  it('keeps a transcript fetch that resolves after a project switch', async () => {
     let resolve!: (v: unknown) => void;
     const pending = new Promise((r) => {
       resolve = r;
     });
     vi.mocked(office.listMessages).mockReturnValue(pending as never);
     stubWorkspaceData();
-    store.setState({ office: active(WS_A), sessions: [session('ses_a')] });
+    store.setState({ office: active(WS_A), activeWorkspace: WS_A, sessions: [session('ses_a')] });
 
     const loading = store.getState().loadMessages('ses_a');
-    store.getState().syncOffice(active(WS_B));
+    store.getState().syncOffice(withProjects(WS_B, [WS_A, WS_B]));
     resolve([{ id: 'm1', sessionID: 'ses_a', role: 'assistant' }]);
     await loading;
 
-    expect(store.getState().messages.ses_a).toBeUndefined();
+    expect(store.getState().messages.ses_a).toHaveLength(1);
   });
 
   it('prefetches only missing transcripts with a tail limit', async () => {
@@ -574,6 +595,65 @@ describe('permissions', () => {
     expect(office.replyPermission).toHaveBeenCalledWith('ses_a', 'per_2', 'always');
     expect(store.getState().permissions).toHaveLength(0);
     expect(store.getState().autoApprove).toBe(true);
+  });
+});
+
+describe('questions', () => {
+  const question = (id = 'que_1', sessionID = 'ses_a') => ({
+    id,
+    sessionID,
+    questions: [
+      {
+        question: 'Continue?',
+        header: 'Confirm',
+        options: [{ label: 'Yes', description: 'Continue' }],
+      },
+    ],
+  });
+
+  it('opens the question session when nothing is selected', () => {
+    store.setState({
+      office: active(WS_A),
+      sessions: [session('ses_a')],
+      selectedSession: null,
+      openTabs: [],
+      logsOpen: false,
+    });
+
+    store.getState().setQuestion(question());
+
+    expect(store.getState().questions).toHaveLength(1);
+    expect(store.getState().selectedSession).toBe('ses_a');
+    expect(store.getState().openTabs).toContain('ses_a');
+    expect(store.getState().logsOpen).toBe(true);
+  });
+
+  it('forces the terminal open when the question belongs to the selected session', () => {
+    store.setState({
+      office: active(WS_A),
+      sessions: [session('ses_a')],
+      selectedSession: 'ses_a',
+      logsOpen: false,
+    });
+
+    store.getState().setQuestion(question());
+
+    expect(store.getState().selectedSession).toBe('ses_a');
+    expect(store.getState().logsOpen).toBe(true);
+  });
+
+  it('does not steal focus from a different selected session', () => {
+    store.setState({
+      office: active(WS_A),
+      sessions: [session('ses_a'), session('ses_b')],
+      selectedSession: 'ses_b',
+      logsOpen: true,
+    });
+
+    store.getState().setQuestion(question('que_1', 'ses_a'));
+
+    expect(store.getState().selectedSession).toBe('ses_b');
+    expect(store.getState().questions).toHaveLength(1);
   });
 });
 

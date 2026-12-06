@@ -3,10 +3,10 @@
 ![OpenCode Office OS robot office](docs/hero.png)
 
 A retro pixel-art **single-room robot office** for [OpenCode](https://opencode.ai)
-agents. Your root session appears as one of the two humans baked into the room
-(the orchestrator), while busy subagents take over stationary robot stands on the
-checker floor. Busy robots animate, show a name/activity label, and open their
-session terminal when clicked; idle robots keep animating unattended.
+agents. The active project's root session appears as one of the two humans baked
+into the room (the orchestrator), while busy subagents take over stationary robot
+stands on the checker floor. Busy robots animate, show a name/activity label, and
+open their session terminal when clicked; idle robots keep animating unattended.
 
 > **Unofficial.** This project is not affiliated with or endorsed by OpenCode.
 
@@ -35,21 +35,30 @@ session terminal when clicked; idle robots keep animating unattended.
   from your own quota.
 - **Permission and question toasts** for tool approvals and agent questions,
   including multi-select and free-text answers.
-- Workspace picker with five recent workspaces and a native folder browser.
+- **Multiple open projects.** Keep up to five projects open at once; each gets
+  its own OpenCode server and keeps running in the background. The Room sidebar
+  lists open projects, and switching only changes which one the office displays.
+- **Files rail and in-app editor** with a workspace browser, a CodeMirror editor
+  with save/dirty handling, and `@path` insertion into the composer.
+- Project switcher with five recent workspaces and a native folder browser.
 
 ## How it works
 
-The Electron **main process** (`electron/`) owns the local OpenCode server:
+The Electron **main process** (`electron/`) owns the project registry:
 
-- it spawns `opencode serve` with the selected workspace as `cwd`,
-- proxies HTTP and Server-Sent Events over a typed IPC bridge,
-- persists workspace recents, reads/writes local OpenCode config, and resolves
-  the usage battery's quota lookup.
+- each open project gets its own `opencode serve` process, port and SSE stream,
+  spawned with that project's directory as `cwd`,
+- switching the active project does not stop another project's server, so its
+  in-flight tasks keep running,
+- proxies HTTP and Server-Sent Events over a typed IPC bridge, tagging every
+  event with its project,
+- persists open projects, the active project and workspace recents, reads/writes
+  local OpenCode config, and resolves the usage battery's quota lookup.
 
-The React **renderer** (`src/`) subscribes to session events and maps the live
-session tree to the room (`src/lib/scene.ts`):
+The React **renderer** (`src/`) keeps per-project sessions, tabs and selections,
+and subscribes to project-tagged events:
 
-- the root session becomes the orchestrator human,
+- the active project's root session becomes the orchestrator human,
 - busy descendant sessions fill the robot stands (first four always present),
 - idle robots keep animating unattended,
 - the canvas (`src/ui/OfficeCanvas.tsx`) draws the room plate, the robot sprites
@@ -99,17 +108,18 @@ npm run dev        # Vite dev server + Electron (hot reload)
 npm run start      # vite build && electron .
 ```
 
-On launch the app starts `opencode serve` in the selected workspace and streams
-its events.
+On launch the app starts the active project's `opencode serve` and streams its
+events. Other open projects keep running in the background.
 
 ### Environment variables
 
 | Variable | Purpose |
 | --- | --- |
-| `OFFICE_WORKSPACE` | Workspace directory to open on launch (defaults to the last recent). |
+| `OFFICE_WORKSPACE` | Active project directory to open on launch (defaults to the saved active project). |
 | `OFFICE_OPENCODE_BIN` | Path to the `opencode` binary (default `opencode`). |
-| `OFFICE_STATE_DIR` | Override where `state.json` (workspace recents) is stored. |
-| `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD` | Basic-auth credentials for the local server. If no password is set, the app generates a per-launch secret and injects it into the managed server. |
+| `OFFICE_STATE_DIR` | Override where `state.json` (open projects, active project, recents) is stored. |
+| `OFFICE_E2E_HEADLESS` | Keep the Electron window hidden during the Playwright e2e suite. |
+| `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD` | Basic-auth credentials for the local servers. If no password is set, the app generates a per-launch secret and injects it into every managed server. |
 | `VITE_DEV_SERVER_URL` | Set by the dev tooling to load the renderer from Vite. |
 
 ## Build & package
@@ -141,21 +151,22 @@ npm run assets:preview # regenerate small, model-safe previews in .preview/
 npm run preprocess     # alias for the sprite rebuild
 ```
 
-> **e2e caveat:** the Playwright suite launches real Electron windows, which steal
-> OS focus. Run it intentionally (e.g. `npx playwright test tests/e2e/specs/<spec>`)
-> rather than on every change; prefer `typecheck` + `test:unit` for routine checks.
+> **e2e:** the Playwright suite runs headless (`OFFICE_E2E_HEADLESS`), so the
+> Electron window stays hidden. Run only the spec related to your change (e.g.
+> `npx playwright test tests/e2e/specs/<spec>`) rather than the full suite;
+> prefer `typecheck` + `test:unit` for routine checks.
 
 ## Project layout
 
 ```
-electron/              main process + preload bridge (server lifecycle, SSE, config, usage)
+electron/              main process + preload bridge (project registry, SSE, config, usage, file IO)
 src/shared/types.ts    IPC + OpenCode API contract (types only)
 src/lib/               pure helpers (scene mapping, hit testing, formatting)
 src/data/room.ts       room plate, orchestrator spots, robot stands
 src/data/robots.ts     robot frame order + hold timings (reads robots.json)
 src/data/robots.json   generated frame metadata (size + foot anchor)
-src/ui/                canvas renderer, terminal, tabs, history, config, toasts
-src/state/store.ts     Zustand store (sessions, events, actions)
+src/ui/                canvas renderer, terminal, tabs, history, files/editor, config, toasts
+src/state/store.ts     Zustand store (per-project sessions, events, actions)
 public/assets/         optimized runtime art (office-room.webp) + fonts
 public/sprites/robots/ generated robot animation frames (8 PNGs)
 public/sprites/icons/  small UI icons drawn in bubbles/toasts

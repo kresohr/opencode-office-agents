@@ -196,7 +196,9 @@ function OfficeCanvasImpl({ onViewChange }: Props) {
 
   useEffect(() => {
     let raf = 0;
+    let viewRaf = 0;
     let disposed = false;
+    let lastDebug = '';
 
     const plate = new Image();
     plate.decoding = 'async';
@@ -209,6 +211,14 @@ function OfficeCanvasImpl({ onViewChange }: Props) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const scheduleViewChange = () => {
+      if (viewRaf) return;
+      viewRaf = requestAnimationFrame(() => {
+        viewRaf = 0;
+        onViewChange?.();
+      });
+    };
+
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
@@ -217,7 +227,7 @@ function OfficeCanvasImpl({ onViewChange }: Props) {
       sceneView.cw = rect.width;
       sceneView.ch = rect.height;
       layoutSceneView();
-      onViewChange?.();
+      scheduleViewChange();
     };
     resize();
     const host = canvas.parentElement ?? canvas;
@@ -259,13 +269,17 @@ function OfficeCanvasImpl({ onViewChange }: Props) {
         ROOM.height * sceneView.scale,
       );
 
-      (canvas as HTMLCanvasElement & { dataset: DOMStringMap }).dataset.debug = JSON.stringify({
+      const debug = JSON.stringify({
         robots: scene.robots.length,
         working: scene.workingCount,
         scale: +sceneView.scale.toFixed(4),
         cw: sceneView.cw,
         ch: sceneView.ch,
       });
+      if (debug !== lastDebug) {
+        lastDebug = debug;
+        (canvas as HTMLCanvasElement & { dataset: DOMStringMap }).dataset.debug = debug;
+      }
 
       const states = robotStatesRef.current;
       const markers = new Map<string, HTMLElement>();
@@ -360,6 +374,7 @@ function OfficeCanvasImpl({ onViewChange }: Props) {
     return () => {
       disposed = true;
       cancelAnimationFrame(raf);
+      if (viewRaf) cancelAnimationFrame(viewRaf);
       observer.disconnect();
       canvas.removeEventListener('click', onClick);
     };

@@ -3,17 +3,35 @@
  * Keep this file dependency-free (types only).
  */
 
-export type ServerStatus = 'starting' | 'active' | 'disconnected' | 'error';
+export type ServerStatus = 'idle' | 'starting' | 'active' | 'disconnected' | 'error';
+
+/** One open project and the state of its own managed OpenCode server. */
+export interface ProjectState {
+  workspace: string;
+  status: ServerStatus;
+  serverUrl: string | null;
+  port: number | null;
+  version?: string;
+  error?: string;
+}
 
 export interface OfficeState {
+  /** The project currently shown in the office (its sessions/terminal). */
+  activeWorkspace?: string;
+  /** Every open project, whether or not it is currently displayed. */
+  projects?: ProjectState[];
+  /** Most-recent workspaces, newest first (max 5). */
+  recentWorkspaces?: string[];
+  /**
+   * Mirrors of the active project's runtime state. Kept for compatibility so
+   * existing renderer code can keep reading `office.status`/`office.workspace`.
+   */
   status: ServerStatus;
   serverUrl: string | null;
   workspace: string;
   port: number | null;
   version?: string;
   error?: string;
-  /** Most-recent workspaces, newest first (max 5). */
-  recentWorkspaces?: string[];
 }
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -160,6 +178,8 @@ export interface EventEnvelope<T = Record<string, unknown>> {
   id?: string;
   type: string;
   properties: T;
+  /** Workspace of the project whose server emitted this event (set by main). */
+  workspace?: string;
 }
 
 
@@ -180,6 +200,19 @@ export interface ConfigWriteResult {
   path: string;
   backup?: string;
   error?: string;
+}
+
+/* ---------------------------- Workspace files --------------------------- */
+
+export interface WorkspaceFileContent {
+  path: string;
+  content: string;
+  size: number;
+}
+
+export interface WorkspaceFileSaveResult {
+  path: string;
+  size: number;
 }
 
 /* -------------------------------- Usage --------------------------------- */
@@ -206,18 +239,36 @@ export interface OfficeBridge {
   onState(cb: (state: OfficeState) => void): () => void;
   /** Subscribe to OpenCode SSE envelopes forwarded by the main process. */
   onEvent(cb: (event: EventEnvelope) => void): () => void;
-  /** Authenticated proxy to the local OpenCode server (http://127.0.0.1:<port>). */
-  request<T = unknown>(method: HttpMethod, path: string, body?: unknown): Promise<BridgeResponse<T>>;
+  /**
+   * Authenticated proxy to a project's OpenCode server. When `workspace` is
+   * omitted the main process targets the currently active project.
+   */
+  request<T = unknown>(
+    method: HttpMethod,
+    path: string,
+    body?: unknown,
+    workspace?: string,
+  ): Promise<BridgeResponse<T>>;
   /** Native folder picker. */
   pickWorkspace(): Promise<string | null>;
-  /** Switch the workspace and restart the OpenCode server in it. */
+  /** Open a project (starts its server if needed) and make it active. */
+  openProject(directory: string): Promise<OfficeState>;
+  /** Show an already-open project without stopping any other project's server. */
+  activateProject(directory: string): Promise<OfficeState>;
+  /** Stop a project's server and remove it from the open list. */
+  closeProject(directory: string): Promise<OfficeState>;
+  /** Back-compat alias for `openProject` (used by tests/harness). */
   setWorkspace(directory: string): Promise<OfficeState>;
-  /** Restart the managed OpenCode server. */
-  restartServer(): Promise<OfficeState>;
+  /** Restart the active project's server (or the given project's server). */
+  restartServer(workspace?: string): Promise<OfficeState>;
   /** Remaining subscription allowance for the selected OpenCode product. */
   getUsage(provider: UsageProvider): Promise<UsageResult>;
-  readConfig(kind: ConfigKind): Promise<ConfigFileInfo>;
-  writeConfig(kind: ConfigKind, data: Record<string, unknown>): Promise<ConfigWriteResult>;
+  readConfig(kind: ConfigKind, workspace?: string): Promise<ConfigFileInfo>;
+  writeConfig(kind: ConfigKind, data: Record<string, unknown>, workspace?: string): Promise<ConfigWriteResult>;
+  /** Read a UTF-8 text file from a workspace (active when omitted; max 2 MiB). */
+  readWorkspaceFile(path: string, workspace?: string): Promise<WorkspaceFileContent>;
+  /** Write a UTF-8 text file in a workspace (active when omitted; max 2 MiB). */
+  writeWorkspaceFile(path: string, content: string, workspace?: string): Promise<WorkspaceFileSaveResult>;
 }
 
 declare global {
