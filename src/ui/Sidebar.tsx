@@ -1,14 +1,25 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useStore } from '../state/store';
-import { agentLabel, relativeTime, sessionInWorkspace } from '../lib/format';
+import {
+  activateProject as bridgeActivateProject,
+  closeProject as bridgeCloseProject,
+  openProject as bridgeOpenProject,
+  pickWorkspace,
+  setWorkspace as bridgeSetWorkspace,
+} from '../lib/office';
+import { agentLabel, normalizeWorkspacePath, relativeTime, sessionInWorkspace } from '../lib/format';
 import type { AgentInfo, ChatMessage, OpencodeSession, ProvidersResponse } from '../lib/office';
+import type { ProjectState } from '../shared/types';
 import { UsageBattery } from './UsageBattery';
 import { WorkspaceMenu } from './WorkspaceMenu';
 import { Icon } from './Icon';
+import type { RailView } from './IconRail';
 
 export type SidebarSection = 'agents' | 'sessions';
 
 interface Props {
+  /** The rail view currently in focus; decides whether the list is Projects or Sessions. */
+  activeView?: RailView;
   focusSection?: SidebarSection | null;
   focusTick?: number;
 }
@@ -19,6 +30,52 @@ interface Tokens {
   reasoning?: number;
   total?: number;
   cache?: { read?: number };
+}
+
+/** Per-project view slice owned by the multi-project store. */
+interface ProjectViewSlice {
+  sessions?: OpencodeSession[];
+  selectedSession?: string | null;
+  openTabs?: string[];
+  agents?: AgentInfo[];
+  providers?: ProvidersResponse | null;
+  mode?: string;
+  model?: { providerID: string; modelID: string } | null;
+  ready?: boolean;
+}
+
+/** The new store surface is landing in a parallel lane; read it defensively. */
+interface MultiProjectStore {
+  projectViews?: Record<string, ProjectViewSlice>;
+  activateProject?: (ws: string) => Promise<unknown> | void;
+  openProject?: (ws: string) => Promise<unknown> | void;
+  closeProject?: (ws: string) => Promise<unknown> | void;
+}
+
+const MAX_OPEN_PROJECTS = 5;
+
+const PROJECT_STATUS_LABEL: Record<ProjectState['status'], string> = {
+  idle: 'Idle',
+  starting: 'Starting',
+  active: 'Active',
+  disconnected: 'Disconnected',
+  error: 'Error',
+};
+
+function storeActions(): MultiProjectStore {
+  return useStore.getState() as unknown as MultiProjectStore;
+}
+
+/** Prefer the dedicated bridge calls, falling back to the legacy shim. */
+async function bridgeActivate(dir: string) {
+  if (typeof bridgeActivateProject === 'function') return bridgeActivateProject(dir);
+  if (typeof bridgeOpenProject === 'function') return bridgeOpenProject(dir);
+  return bridgeSetWorkspace(dir);
+}
+
+async function bridgeOpen(dir: string) {
+  if (typeof bridgeOpenProject === 'function') return bridgeOpenProject(dir);
+  return bridgeSetWorkspace(dir);
 }
 
 function initials(name: string): string {
@@ -130,7 +187,7 @@ interface AgentRow {
   avatar: CSSProperties;
 }
 
-export function Sidebar({ focusSection = null, focusTick = 0 }: Props) {
+export function Sidebar({ activeView = 'room', focusSection = null, focusTick = 0 }: Props) {
   const office = useStore((s) => s.office);
   const agents = useStore((s) => s.agents);
   const providers = useStore((s) => s.providers);
@@ -141,16 +198,60 @@ export function Sidebar({ focusSection = null, focusTick = 0 }: Props) {
   const selectedSession = useStore((s) => s.selectedSession);
   const openSession = useStore((s) => s.openSession);
   const newSession = useStore((s) => s.newSession);
+  const pushToast = useStore((s) => s.pushToast);
+  const projectViews = useStore(
+    (s) => (s as unknown as MultiProjectStore).projectViews,
+  );
 
   const [agentsOpen, setAgentsOpen] = useState(true);
   const [sessionsOpen, setSessionsOpen] = useState(true);
+  const [projectsOpen, setProjectsOpen] = useState(true);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const agentsRef = useRef<HTMLElement | null>(null);
   const sessionsRef = useRef<HTMLElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
 
   const workspace = office?.workspace ?? '';
+  const activeWorkspace = office?.activeWorkspace ?? workspace;
+  const activeKey = normalizeWorkspacePath(activeWorkspace);
   const serverActive = office?.status === 'active';
+
+  // Room shows the fleet of open projects; Sessions keeps the active project's list.
+  const showProjects = activeView !== 'sessions' && activeView !== 'agents';
+  const showSessions = activeView === 'sessions';
+
+  /**
+   * Prefer the bridge's project registry; fall back to a single synthetic row
+   * for the active workspace while the store becomes multi-project aware.
+   */
+  const projects = useMemo<ProjectState[]>(() => {
+    const listed = office?.projects ?? [];
+    if (listed.length > 0) return listed;
+    if (!activeWorkspace) return [];
+    return [
+      {
+        workspace: activeWorkspace,
+        status: office?.status ?? 'idle',
+        serverUrl: office?.serverUrl ?? null,
+        port: office?.port ?? null,
+        version: office?.version,
+        error: office?.error,
+      },
+    ];
+  }, [office, activeWorkspace]);
+
+  /** Sessions shown for a project: its own view slice, else the active list. */
+  const sessionsFor = useCallback(
+    (ws: string): OpencodeSession[] => {
+      const slice = projectViews?.[ws]?.sessions;
+      if (slice) return slice;
+      if (normalizeWorkspacePath(ws) === activeKey) {
+        return sessions.filter((session) => !session.time?.archived);
+      }
+      return [];
+    },
+    [projectViews, activeKey, sessions],
+  );
 
   const scopedSessions = useMemo(
     () =>
@@ -235,13 +336,17 @@ export function Sidebar({ focusSection = null, focusTick = 0 }: Props) {
         ? 'Starting…'
         : office?.status === 'error'
           ? 'Server error'
-          : 'Disconnected';
+          : office?.status === 'idle'
+            ? 'No project open'
+            : 'Disconnected';
   const statusTone =
     office?.status === 'active'
       ? 'is-connected'
       : office?.status === 'starting'
         ? 'is-starting'
-        : 'is-disconnected';
+        : office?.status === 'idle'
+          ? 'is-idle'
+          : 'is-disconnected';
 
   useEffect(() => {
     if (!focusSection) return;
@@ -259,6 +364,83 @@ export function Sidebar({ focusSection = null, focusTick = 0 }: Props) {
     openSession(row.session.id);
   };
 
+  /* ----------------------------- project actions ----------------------------- */
+
+  const switchProject = useCallback(
+    async (ws: string) => {
+      // The active project is already running — never bounce its server.
+      if (normalizeWorkspacePath(ws) === activeKey) return;
+      try {
+        const actions = storeActions();
+        if (actions.activateProject) {
+          await actions.activateProject(ws);
+        } else {
+          const next = await bridgeActivate(ws);
+          useStore.getState().syncOffice(next, true);
+        }
+        pushToast(`Switched to ${basename(ws)}`, 'ok');
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Could not switch project', 'err');
+      }
+    },
+    [activeKey, pushToast],
+  );
+
+  const closeProjectRow = useCallback(
+    async (project: ProjectState) => {
+      const ws = project.workspace;
+      const working = sessionsFor(ws).some((session) => busySessions[session.id]);
+      if (
+        working &&
+        !window.confirm('This project is still working. Close it and stop its tasks?')
+      ) {
+        return;
+      }
+      try {
+        const actions = storeActions();
+        if (actions.closeProject) {
+          await actions.closeProject(ws);
+        } else {
+          const next = await bridgeCloseProject(ws);
+          useStore.getState().syncOffice(next, true);
+        }
+        pushToast(`Closed ${basename(ws)}`, 'ok');
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Could not close project', 'err');
+      }
+    },
+    [sessionsFor, busySessions, pushToast],
+  );
+
+  const openNewProject = useCallback(async () => {
+    try {
+      const picked = await pickWorkspace();
+      if (!picked) return;
+      const actions = storeActions();
+      if (actions.openProject) {
+        await actions.openProject(picked);
+      } else {
+        const next = await bridgeOpen(picked);
+        useStore.getState().syncOffice(next, true);
+      }
+      pushToast(`Opened ${basename(picked)}`, 'ok');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not open project', 'err');
+    }
+  }, [pushToast]);
+
+  const workingCount = (ws: string): number =>
+    sessionsFor(ws).filter((session) => busySessions[session.id]).length;
+
+  const questionCount = (ws: string): number => {
+    const ids = new Set(sessionsFor(ws).map((session) => session.id));
+    return questions.filter((question) => {
+      const scoped = (question as { workspace?: string }).workspace;
+      if (scoped && normalizeWorkspacePath(scoped) === normalizeWorkspacePath(ws)) return true;
+      return ids.has(question.sessionID);
+    }).length;
+  };
+
   return (
     <aside className="os-sidebar" aria-label="Workspace">
       <div className="os-workspace-wrap" ref={workspaceRef}>
@@ -267,9 +449,11 @@ export function Sidebar({ focusSection = null, focusTick = 0 }: Props) {
             <Icon name="room" size={17} />
           </span>
           <div className="os-workspace-info">
-            <span className="os-workspace-name">{workspace ? basename(workspace) : 'No workspace'}</span>
+            <span className="os-workspace-name">
+              {activeWorkspace ? basename(activeWorkspace) : 'No project open'}
+            </span>
             <span className="os-workspace-meta">
-              {workspace ? parentPath(workspace) || 'Local workspace' : 'Choose a workspace'}
+              {activeWorkspace ? parentPath(activeWorkspace) || 'Local workspace' : 'Open a folder to begin'}
             </span>
           </div>
           <button
@@ -344,76 +528,199 @@ export function Sidebar({ focusSection = null, focusTick = 0 }: Props) {
           )}
         </section>
 
-        <div className="os-side-rule" />
+        {showProjects && (
+          <>
+            <div className="os-side-rule" />
 
-        <section className="os-side-section" ref={sessionsRef} aria-label="Sessions">
-          <button
-            type="button"
-            className="os-section-toggle"
-            aria-expanded={sessionsOpen}
-            onClick={() => setSessionsOpen((open) => !open)}
-          >
-            <Icon name={sessionsOpen ? 'chevron-down' : 'chevron-right'} size={13} />
-            <span>Sessions</span>
-            <span className="os-count">{scopedSessions.length}</span>
-            {scopedQuestionCount > 0 && (
-              <span className="os-question-count" data-testid="sessions-question-count">
-                {scopedQuestionCount} question{scopedQuestionCount === 1 ? '' : 's'}
-              </span>
-            )}
-          </button>
-          {sessionsOpen && (
-            <div className="os-session-list">
-              {scopedSessions.length === 0 && <div className="os-empty">No sessions in this workspace.</div>}
-              {scopedSessions.map((session) => {
-                const parent = session.parentID
-                  ? scopedSessions.find((candidate) => candidate.id === session.parentID)
-                  : undefined;
-                const active = session.id === selectedSession;
-                const live = Boolean(busySessions[session.id]);
-                const hasQuestion = scopedQuestionSessionIds.has(session.id);
-                return (
-                  <button
-                    type="button"
-                    key={session.id}
-                    className={`os-session-row${active ? ' is-selected' : ''}`}
-                    onClick={() => openSession(session.id)}
-                    title={session.title || agentLabel(session)}
-                  >
-                    <span className="os-session-icon" aria-hidden="true">
-                      <Icon name="sessions" size={13} />
-                    </span>
-                    <span className="os-session-main">
-                      <span className="os-session-title">{session.title || agentLabel(session)}</span>
-                      <span className="os-session-meta">
-                        {session.parentID ? `Under ${parent ? agentLabel(parent) : 'subagent'}` : 'Root session'}
-                        <span aria-hidden="true"> · </span>
-                        {relativeTime(session.time?.updated ?? session.time?.created) || 'No activity'}
-                      </span>
-                    </span>
-                    <span className="os-session-badges">
-                      {hasQuestion && (
-                        <span className="os-question-badge" data-testid="session-question-badge">
-                          Question
+            <section className="os-side-section" aria-label="Projects">
+              <button
+                type="button"
+                className="os-section-toggle"
+                aria-expanded={projectsOpen}
+                onClick={() => setProjectsOpen((open) => !open)}
+              >
+                <Icon name={projectsOpen ? 'chevron-down' : 'chevron-right'} size={13} />
+                <span>Projects</span>
+                <span className="os-count">{projects.length}</span>
+                <span
+                  className="os-project-cap"
+                  title={`Up to ${MAX_OPEN_PROJECTS} projects can stay open at once`}
+                >
+                  max {MAX_OPEN_PROJECTS}
+                </span>
+              </button>
+              {projectsOpen && (
+                <div className="os-project-list">
+                  {projects.length === 0 && (
+                    <div className="os-empty">No project open. Open a folder to start.</div>
+                  )}
+                  {projects.map((project) => {
+                    const ws = project.workspace;
+                    const isActive = normalizeWorkspacePath(ws) === activeKey;
+                    const status = project.status ?? 'idle';
+                    const working = workingCount(ws);
+                    const askCount = questionCount(ws);
+                    return (
+                      <div
+                        key={ws}
+                        className={`os-project-row${isActive ? ' is-active' : ''}`}
+                        data-testid="project-row"
+                        data-workspace={ws}
+                        data-active={isActive ? 'true' : undefined}
+                        data-status={status}
+                        role="button"
+                        tabIndex={0}
+                        aria-current={isActive ? 'true' : undefined}
+                        aria-label={`${basename(ws)} project${isActive ? ', active' : ''}`}
+                        title={project.error || ws}
+                        onClick={() => void switchProject(ws)}
+                        onKeyDown={(event) => {
+                          if (event.target !== event.currentTarget) return;
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            void switchProject(ws);
+                          }
+                        }}
+                      >
+                        <span className="os-project-icon" aria-hidden="true">
+                          <Icon name="room" size={14} />
                         </span>
-                      )}
-                      {live && <span className="os-dot is-live" title="Session live" />}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          <button
-            type="button"
-            className="os-new-session"
-            onClick={() => void newSession()}
-            disabled={!serverActive}
-          >
-            <Icon name="plus" size={14} />
-            New session
-          </button>
-        </section>
+                        <span className="os-project-main">
+                          <span className="os-project-name">{basename(ws)}</span>
+                          <span className="os-project-path">{parentPath(ws) || 'Local project'}</span>
+                        </span>
+                        <span className="os-project-badges">
+                          {working > 0 && (
+                            <span
+                              className="os-project-working"
+                              title={`${working} session${working === 1 ? '' : 's'} working`}
+                            >
+                              <span className="os-dot is-live" aria-hidden="true" />
+                              {working}
+                            </span>
+                          )}
+                          {askCount > 0 && (
+                            <span
+                              className="os-project-question"
+                              data-testid="project-question-badge"
+                              title={`${askCount} pending question${askCount === 1 ? '' : 's'}`}
+                            >
+                              {askCount}
+                            </span>
+                          )}
+                          <span
+                            className={`os-project-status is-${status}`}
+                            data-testid="project-status"
+                            title={`Server ${PROJECT_STATUS_LABEL[status]}`}
+                            aria-label={`Server ${PROJECT_STATUS_LABEL[status]}`}
+                          />
+                          <button
+                            type="button"
+                            className="os-project-close"
+                            data-testid="project-close"
+                            aria-label={`Close ${basename(ws)} project`}
+                            title="Close project"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void closeProjectRow(project);
+                            }}
+                          >
+                            <Icon name="x" size={12} />
+                          </button>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <button
+                type="button"
+                className="os-new-session os-project-open"
+                data-testid="project-open"
+                onClick={() => void openNewProject()}
+                title={`Open a folder as a new project (max ${MAX_OPEN_PROJECTS} open)`}
+              >
+                <Icon name="plus" size={14} />
+                Open project
+              </button>
+            </section>
+          </>
+        )}
+
+        {showSessions && (
+          <>
+            <div className="os-side-rule" />
+
+            <section className="os-side-section" ref={sessionsRef} aria-label="Sessions">
+              <button
+                type="button"
+                className="os-section-toggle"
+                aria-expanded={sessionsOpen}
+                onClick={() => setSessionsOpen((open) => !open)}
+              >
+                <Icon name={sessionsOpen ? 'chevron-down' : 'chevron-right'} size={13} />
+                <span>Sessions</span>
+                <span className="os-count">{scopedSessions.length}</span>
+                {scopedQuestionCount > 0 && (
+                  <span className="os-question-count" data-testid="sessions-question-count">
+                    {scopedQuestionCount} question{scopedQuestionCount === 1 ? '' : 's'}
+                  </span>
+                )}
+              </button>
+              {sessionsOpen && (
+                <div className="os-session-list">
+                  {scopedSessions.length === 0 && <div className="os-empty">No sessions in this project.</div>}
+                  {scopedSessions.map((session) => {
+                    const parent = session.parentID
+                      ? scopedSessions.find((candidate) => candidate.id === session.parentID)
+                      : undefined;
+                    const active = session.id === selectedSession;
+                    const live = Boolean(busySessions[session.id]);
+                    const hasQuestion = scopedQuestionSessionIds.has(session.id);
+                    return (
+                      <button
+                        type="button"
+                        key={session.id}
+                        className={`os-session-row${active ? ' is-selected' : ''}`}
+                        onClick={() => openSession(session.id)}
+                        title={session.title || agentLabel(session)}
+                      >
+                        <span className="os-session-icon" aria-hidden="true">
+                          <Icon name="sessions" size={13} />
+                        </span>
+                        <span className="os-session-main">
+                          <span className="os-session-title">{session.title || agentLabel(session)}</span>
+                          <span className="os-session-meta">
+                            {session.parentID ? `Under ${parent ? agentLabel(parent) : 'subagent'}` : 'Root session'}
+                            <span aria-hidden="true"> · </span>
+                            {relativeTime(session.time?.updated ?? session.time?.created) || 'No activity'}
+                          </span>
+                        </span>
+                        <span className="os-session-badges">
+                          {hasQuestion && (
+                            <span className="os-question-badge" data-testid="session-question-badge">
+                              Question
+                            </span>
+                          )}
+                          {live && <span className="os-dot is-live" title="Session live" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <button
+                type="button"
+                className="os-new-session"
+                onClick={() => void newSession()}
+                disabled={!serverActive}
+              >
+                <Icon name="plus" size={14} />
+                New session
+              </button>
+            </section>
+          </>
+        )}
       </div>
 
       <div className={`os-side-footer ${statusTone}`}>

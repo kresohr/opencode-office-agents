@@ -1,15 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { pickWorkspace, setWorkspace } from '../lib/office';
+import {
+  activateProject as bridgeActivateProject,
+  openProject as bridgeOpenProject,
+  pickWorkspace,
+  setWorkspace as bridgeSetWorkspace,
+} from '../lib/office';
 import { normalizeWorkspacePath } from '../lib/format';
 import { useStore } from '../state/store';
+import type { ProjectState } from '../shared/types';
 import '../styles/workspace-menu.css';
 
 interface WorkspaceMenuProps {
-  /** Closes the menu (owned by TopBar so the trigger can toggle it too). */
+  /** Closes the menu (owned by the trigger so the trigger can toggle it too). */
   onClose: () => void;
   /** The trigger wrapper. Clicks inside it must not count as "outside". */
   containerRef: RefObject<HTMLElement | null>;
 }
+
+interface MultiProjectStore {
+  activateProject?: (ws: string) => Promise<unknown> | void;
+  openProject?: (ws: string) => Promise<unknown> | void;
+}
+
+const MAX_OPEN_PROJECTS = 5;
+
+type Entry =
+  | { kind: 'open'; project: ProjectState }
+  | { kind: 'recent'; ws: string };
 
 /** Last path segment; tolerant of trailing slashes and the filesystem root. */
 function basename(dir: string): string {
@@ -17,6 +34,25 @@ function basename(dir: string): string {
   if (!clean) return dir || '/';
   const parts = clean.split(/[/\\]/);
   return parts[parts.length - 1] || clean;
+}
+
+function storeActions(): MultiProjectStore {
+  return useStore.getState() as unknown as MultiProjectStore;
+}
+
+/**
+ * Prefer the dedicated bridge calls; fall back to the legacy setWorkspace
+ * shim when an older preload is running (or a test double omits the new API).
+ */
+async function bridgeActivate(dir: string) {
+  if (typeof bridgeActivateProject === 'function') return bridgeActivateProject(dir);
+  if (typeof bridgeOpenProject === 'function') return bridgeOpenProject(dir);
+  return bridgeSetWorkspace(dir);
+}
+
+async function bridgeOpen(dir: string) {
+  if (typeof bridgeOpenProject === 'function') return bridgeOpenProject(dir);
+  return bridgeSetWorkspace(dir);
 }
 
 function PixelFolder({ active }: { active?: boolean }) {
@@ -49,56 +85,111 @@ export function WorkspaceMenu({ onClose, containerRef }: WorkspaceMenuProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const current = office?.workspace ?? '';
-  const recents = office?.recentWorkspaces ?? [];
+  const activeWorkspace = office?.activeWorkspace ?? office?.workspace ?? '';
+  const activeKey = normalizeWorkspacePath(activeWorkspace);
 
   /**
-   * Recents arrive newest-first from the main process. Keep that order, but
-   * guarantee the active workspace is present (prepended if missing), dedupe
-   * on a normalized path and cap at five entries.
+   * Open projects come straight from the bridge registry. While the store is
+   * still single-project, the active workspace is folded in so the menu always
+   * has a selectable row.
    */
-  const items = useMemo(() => {
+  const openProjects = useMemo<ProjectState[]>(() => {
+    const seen = new Set<string>();
+    const out: ProjectState[] = [];
+    for (const project of office?.projects ?? []) {
+      const key = normalizeWorkspacePath(project.workspace);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(project);
+    }
+    if (activeKey && !seen.has(activeKey)) {
+      out.unshift({
+        workspace: activeWorkspace,
+        status: office?.status ?? 'active',
+        serverUrl: office?.serverUrl ?? null,
+        port: office?.port ?? null,
+        version: office?.version,
+        error: office?.error,
+      });
+    }
+    return out;
+  }, [office, activeKey, activeWorkspace]);
+
+  const openKeys = useMemo(
+    () => new Set(openProjects.map((project) => normalizeWorkspacePath(project.workspace))),
+    [openProjects],
+  );
+
+  /** Recents that are not already open, newest-first, capped at five. */
+  const recents = useMemo(() => {
     const seen = new Set<string>();
     const out: string[] = [];
-    const add = (value?: string | null) => {
-      const dir = (value ?? '').trim();
-      if (!dir) return;
+    for (const dir of office?.recentWorkspaces ?? []) {
       const key = normalizeWorkspacePath(dir);
-      if (!key || seen.has(key)) return;
+      if (!key || seen.has(key) || openKeys.has(key)) continue;
       seen.add(key);
       out.push(dir);
-    };
-
-    for (const dir of recents) add(dir);
-
-    const currentKey = normalizeWorkspacePath(current);
-    if (currentKey && !seen.has(currentKey)) out.unshift(current);
-
+    }
     return out.slice(0, 5);
-  }, [recents, current]);
+  }, [office, openKeys]);
 
-  const currentKey = normalizeWorkspacePath(current);
+  const entries = useMemo<Entry[]>(
+    () => [
+      ...openProjects.map((project): Entry => ({ kind: 'open', project })),
+      ...recents.map((ws): Entry => ({ kind: 'recent', ws })),
+    ],
+    [openProjects, recents],
+  );
+
   // Browse is the final row and participates in keyboard navigation.
-  const browseIndex = items.length;
-  const total = items.length + 1;
+  const browseIndex = entries.length;
+  const total = entries.length + 1;
 
   const initialIndex = (() => {
-    const idx = items.findIndex((dir) => normalizeWorkspacePath(dir) === currentKey);
+    const idx = openProjects.findIndex(
+      (project) => normalizeWorkspacePath(project.workspace) === activeKey,
+    );
     return idx >= 0 ? idx : 0;
   })();
   const [activeIdx, setActiveIdx] = useState(initialIndex);
 
   const switchTo = useCallback(
     async (dir: string) => {
+      if (normalizeWorkspacePath(dir) === activeKey) {
+        onClose();
+        return;
+      }
       onClose();
       try {
-        const next = await setWorkspace(dir);
-        // Route through the store so a workspace switch clears the previous
-        // project's sessions, transcripts, selection and model choices.
-        syncOffice(next, true);
-        pushToast('Workspace switched', 'ok');
+        const actions = storeActions();
+        if (actions.activateProject) {
+          await actions.activateProject(dir);
+        } else {
+          const next = await bridgeActivate(dir);
+          syncOffice(next, true);
+        }
+        pushToast(`Switched to ${basename(dir)}`, 'ok');
       } catch (err) {
-        pushToast(err instanceof Error ? err.message : 'Could not switch workspace', 'err');
+        pushToast(err instanceof Error ? err.message : 'Could not switch project', 'err');
+      }
+    },
+    [activeKey, onClose, syncOffice, pushToast],
+  );
+
+  const open = useCallback(
+    async (dir: string) => {
+      onClose();
+      try {
+        const actions = storeActions();
+        if (actions.openProject) {
+          await actions.openProject(dir);
+        } else {
+          const next = await bridgeOpen(dir);
+          syncOffice(next, true);
+        }
+        pushToast(`Opened ${basename(dir)}`, 'ok');
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Could not open project', 'err');
       }
     },
     [onClose, syncOffice, pushToast],
@@ -109,11 +200,16 @@ export function WorkspaceMenu({ onClose, containerRef }: WorkspaceMenuProps) {
     try {
       const picked = await pickWorkspace();
       if (!picked) return;
-      const next = await setWorkspace(picked);
-      syncOffice(next, true);
-      pushToast('Workspace switched', 'ok');
+      const actions = storeActions();
+      if (actions.openProject) {
+        await actions.openProject(picked);
+      } else {
+        const next = await bridgeOpen(picked);
+        syncOffice(next, true);
+      }
+      pushToast(`Opened ${basename(picked)}`, 'ok');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Could not switch workspace', 'err');
+      pushToast(err instanceof Error ? err.message : 'Could not open project', 'err');
     }
   }, [onClose, syncOffice, pushToast]);
 
@@ -123,10 +219,12 @@ export function WorkspaceMenu({ onClose, containerRef }: WorkspaceMenuProps) {
         void browse();
         return;
       }
-      const dir = items[idx];
-      if (dir) void switchTo(dir);
+      const entry = entries[idx];
+      if (!entry) return;
+      if (entry.kind === 'open') void switchTo(entry.project.workspace);
+      else void open(entry.ws);
     },
-    [browseIndex, browse, items, switchTo],
+    [browseIndex, browse, entries, open, switchTo],
   );
 
   // Focus the panel so keyboard handling has a home; the highlight (not the
@@ -190,7 +288,7 @@ export function WorkspaceMenu({ onClose, containerRef }: WorkspaceMenuProps) {
       ref={panelRef}
       tabIndex={-1}
       role="menu"
-      aria-label="Recent workspaces"
+      aria-label="Open projects and recent workspaces"
       data-testid="workspace-menu"
     >
       <div className="workspace-menu-head">
@@ -209,46 +307,99 @@ export function WorkspaceMenu({ onClose, containerRef }: WorkspaceMenuProps) {
         </button>
       </div>
 
-      <div className="workspace-menu-subhead pixel" aria-hidden="true">
-        RECENT WORKSPACES
-      </div>
-
       <div className="workspace-menu-list" role="presentation">
-        {items.length === 0 && (
-          <div className="workspace-menu-empty field-note">No recent workspaces yet.</div>
+        <div className="workspace-menu-subhead pixel">
+          <span>OPEN PROJECTS</span>
+          <span
+            className="workspace-menu-cap"
+            title={`Up to ${MAX_OPEN_PROJECTS} projects can stay open at once`}
+          >
+            max {MAX_OPEN_PROJECTS} open
+          </span>
+        </div>
+
+        {openProjects.length === 0 && (
+          <div className="workspace-menu-empty field-note">No projects open yet.</div>
         )}
 
-        {items.map((dir, idx) => {
-          const isActive = normalizeWorkspacePath(dir) === currentKey;
+        {openProjects.map((project, idx) => {
+          const isActive = normalizeWorkspacePath(project.workspace) === activeKey;
           return (
             <button
-              key={dir}
+              key={`open:${project.workspace}`}
               ref={(el) => {
                 rowRefs.current[idx] = el;
               }}
               type="button"
               role="menuitem"
               data-testid="workspace-item"
+              data-open="true"
               aria-current={isActive ? 'true' : undefined}
-              title={dir}
-              className={`workspace-item${idx === activeIdx ? ' is-active' : ''}`}
-              onClick={() => void switchTo(dir)}
+              title={project.error || project.workspace}
+              className={`workspace-item${isActive ? ' is-current' : ''}${idx === activeIdx ? ' is-active' : ''}`}
+              onClick={() => void switchTo(project.workspace)}
               onMouseEnter={() => setActiveIdx(idx)}
             >
               <PixelFolder active={isActive} />
               <span className="workspace-item-main">
-                <span className="workspace-item-name pixel ellipsis">{basename(dir)}</span>
-                <span className="workspace-item-path field-note ellipsis">{dir}</span>
+                <span className="workspace-item-name pixel ellipsis">
+                  {basename(project.workspace)}
+                </span>
+                <span className="workspace-item-path field-note ellipsis">
+                  {project.workspace}
+                </span>
               </span>
-              {isActive && (
-                <span className="workspace-badge" data-testid="workspace-current" title="Active workspace">
+              <span
+                className={`workspace-open-status is-${project.status}`}
+                title={`Server ${project.status}`}
+                aria-hidden="true"
+              />
+              {isActive ? (
+                <span className="workspace-badge" data-testid="workspace-current" title="Active project">
                   <span className="dot" aria-hidden="true" />
                   ACTIVE
+                </span>
+              ) : (
+                <span className="workspace-open-badge" title="Open project">
+                  OPEN
                 </span>
               )}
             </button>
           );
         })}
+
+        {recents.length > 0 && (
+          <div className="workspace-menu-subhead pixel">
+            <span>RECENT</span>
+          </div>
+        )}
+
+        {recents.map((dir, index) => {
+          const idx = openProjects.length + index;
+          return (
+            <button
+              key={`recent:${dir}`}
+              ref={(el) => {
+                rowRefs.current[idx] = el;
+              }}
+              type="button"
+              role="menuitem"
+              data-testid="workspace-item"
+              data-open="false"
+              title={dir}
+              className={`workspace-item${idx === activeIdx ? ' is-active' : ''}`}
+              onClick={() => void open(dir)}
+              onMouseEnter={() => setActiveIdx(idx)}
+            >
+              <PixelFolder />
+              <span className="workspace-item-main">
+                <span className="workspace-item-name pixel ellipsis">{basename(dir)}</span>
+                <span className="workspace-item-path field-note ellipsis">{dir}</span>
+              </span>
+            </button>
+          );
+        })}
+
       </div>
 
       <button

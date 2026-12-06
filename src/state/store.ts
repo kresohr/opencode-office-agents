@@ -9,16 +9,19 @@ import type {
   ProvidersResponse,
   QuestionRequest,
 } from '../lib/office';
-import type { MessagePart } from '../shared/types';
+import type { MessagePart, ProjectState } from '../shared/types';
 import {
+  activateProject as activateProjectBridge,
   apiGet,
   apiPost,
   abortSession,
+  closeProject as closeProjectBridge,
   getState,
   listMessages,
   listSessions,
   onEvent,
   onState,
+  openProject as openProjectBridge,
   replyPermission,
   replyQuestion,
   rejectQuestion,
@@ -41,8 +44,32 @@ export interface Attachment {
   url: string;
 }
 
+/** A permission request tagged with the project whose server emitted it. */
+export type PermissionEntry = PermissionRequest & { workspace?: string };
+/** A question request tagged with the project whose server emitted it. */
+export type QuestionEntry = QuestionRequest & { workspace?: string };
+
+/**
+ * Per-project renderer state. The top-level store mirrors the active project's
+ * view so existing UI keeps reading `sessions`/`selectedSession`/etc. directly.
+ */
+export interface ProjectView {
+  workspace: string;
+  sessions: OpencodeSession[];
+  selectedSession: string | null;
+  openTabs: string[];
+  agents: AgentInfo[];
+  providers: ProvidersResponse | null;
+  mode: string;
+  model: { providerID: string; modelID: string } | null;
+  ready: boolean;
+  loaded?: boolean;
+}
+
 interface Store {
   office: OfficeState | null;
+  activeWorkspace: string;
+  projectViews: Record<string, ProjectView>;
   agents: AgentInfo[];
   providers: ProvidersResponse | null;
   sessions: OpencodeSession[];
@@ -51,8 +78,8 @@ interface Store {
   messages: Record<string, ChatMessage[]>;
   /** Per-session activity flag; true only while the agent is actually working. */
   busySessions: Record<string, boolean>;
-  permissions: PermissionRequest[];
-  questions: QuestionRequest[];
+  permissions: PermissionEntry[];
+  questions: QuestionEntry[];
   autoApprove: boolean;
   mode: string;
   model: { providerID: string; modelID: string } | null;
@@ -64,15 +91,18 @@ interface Store {
   logsOpen: boolean;
 
   init: () => void;
-  /** Apply a state snapshot from the bridge, resetting everything on workspace changes. */
+  /** Apply a state snapshot from the bridge, keeping every open project alive. */
   syncOffice: (office: OfficeState, force?: boolean) => void;
-  setSessions: (sessions: OpencodeSession[]) => void;
-  upsertSession: (session: OpencodeSession) => void;
+  activateProject: (ws: string) => Promise<void>;
+  openProject: (ws: string) => Promise<void>;
+  closeProject: (ws: string) => Promise<void>;
+  setSessions: (sessions: OpencodeSession[], ws?: string) => void;
+  upsertSession: (session: OpencodeSession, ws?: string) => void;
   appendPart: (part: MessagePart, message?: ChatMessage) => void;
   setSessionBusy: (id: string, busy: boolean) => void;
-  setPermission: (permission: PermissionRequest) => void;
+  setPermission: (permission: PermissionEntry) => void;
   resolvePermission: (id: string) => void;
-  setQuestion: (question: QuestionRequest) => void;
+  setQuestion: (question: QuestionEntry) => void;
   resolveQuestion: (id: string) => void;
   answerQuestion: (id: string, answers: string[][]) => Promise<void>;
   rejectQuestion: (id: string) => Promise<void>;
@@ -80,7 +110,7 @@ interface Store {
   openSession: (id: string) => void;
   closeSession: () => void;
   closeTab: (id: string) => void;
-  loadMessages: (id: string) => Promise<void>;
+  loadMessages: (id: string, limit?: number, ws?: string) => Promise<void>;
   prefetchMessages: (ids: string[]) => Promise<void>;
   abort: (id: string) => Promise<void>;
   approve: (id: string, response: 'once' | 'always' | 'reject') => Promise<void>;
@@ -101,22 +131,217 @@ interface Store {
 let unsubState: (() => void) | null = null;
 let unsubEvent: (() => void) | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
-let refetchTimer: ReturnType<typeof setTimeout> | null = null;
 let initialised = false;
 let toastSeq = 0;
-/** Bumped on every workspace/server transition so stale fetches can bail out. */
+/** Bumped on active-project transitions so stale prompts can bail out. */
 let workspaceEpoch = 0;
 /** Invalidates in-flight session-list refreshes when a session is created. */
 let sessionListSeq = 0;
-/** Prevents a double Enter/click from firing two prompts. */
-let promptInFlight = false;
+/** Per-workspace debounce timers for session-list refetches. */
+const refetchTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+/** Per-workspace load sequence, so stale project loads can bail out. */
+const projectLoadSeq: Record<string, number> = {};
+/** Prevents a double Enter/click from firing two prompts in the same project. */
+const promptInFlight = new Set<string>();
 
-function sessionRefetchSoon() {
-  if (refetchTimer) clearTimeout(refetchTimer);
-  refetchTimer = setTimeout(() => {
-    refetchTimer = null;
-    listSessions()
-      .then((sessions) => useStore.getState().setSessions(sessions))
+/* ------------------------------- helpers -------------------------------- */
+
+function emptyView(ws: string): ProjectView {
+  return {
+    workspace: ws,
+    sessions: [],
+    selectedSession: null,
+    openTabs: [],
+    agents: [],
+    providers: null,
+    mode: '',
+    model: null,
+    ready: false,
+    loaded: false,
+  };
+}
+
+function activeWorkspaceOf(office: OfficeState): string {
+  return office.activeWorkspace || office.workspace || '';
+}
+
+function currentWorkspace(state: Store): string {
+  return state.activeWorkspace || (state.office ? activeWorkspaceOf(state.office) : '');
+}
+
+/** How the current UI should look at a given project. */
+function viewOf(state: Store, ws: string): ProjectView {
+  const existing = state.projectViews[ws];
+  if (existing) return existing;
+  // Legacy snapshots may set only the top-level mirrors (no projectViews). When
+  // asking about the active project, synthesise a view from those mirrors.
+  if (ws && ws === currentWorkspace(state)) {
+    return {
+      workspace: ws,
+      sessions: state.sessions,
+      selectedSession: state.selectedSession,
+      openTabs: state.openTabs,
+      agents: state.agents,
+      providers: state.providers,
+      mode: state.mode,
+      model: state.model,
+      ready: state.ready,
+      loaded: state.ready,
+    };
+  }
+  return emptyView(ws);
+}
+
+/** Copy a project view into the top-level mirrors the UI reads. */
+function applyActiveView(
+  ws: string,
+  views: Record<string, ProjectView>,
+): Partial<Store> {
+  const view = views[ws];
+  if (!view) return {};
+  return {
+    agents: view.agents,
+    providers: view.providers,
+    sessions: view.sessions,
+    selectedSession: view.selectedSession,
+    openTabs: view.openTabs,
+    mode: view.mode,
+    model: view.model,
+    ready: view.ready,
+  };
+}
+
+/** Every open project, tolerating old snapshots that predate `projects`. */
+function projectsOf(office: OfficeState): ProjectState[] {
+  if (office.projects && office.projects.length > 0) return office.projects;
+  return [
+    {
+      workspace: office.workspace,
+      status: office.status,
+      serverUrl: office.serverUrl,
+      port: office.port,
+      version: office.version,
+      error: office.error,
+    },
+  ];
+}
+
+function scopeSessions(sessions: OpencodeSession[], ws: string): OpencodeSession[] {
+  const scoped = ws
+    ? sessions.filter((session) => sessionInWorkspace(session, ws))
+    : sessions;
+  return scoped.toSorted((a, b) => (b.time?.created ?? 0) - (a.time?.created ?? 0));
+}
+
+function firstRoot(sessions: OpencodeSession[]): OpencodeSession | undefined {
+  return (
+    sessions.find((session) => !session.parentID && session.agent === 'orchestrator') ??
+    sessions.find((session) => !session.parentID)
+  );
+}
+
+/** Which project owns a session, falling back to the active one. */
+function findOwningWorkspace(state: Store, sessionID: string): string | undefined {
+  for (const [ws, view] of Object.entries(state.projectViews)) {
+    if (view.sessions.some((session) => session.id === sessionID)) return ws;
+  }
+  if (state.sessions.some((session) => session.id === sessionID)) {
+    return currentWorkspace(state);
+  }
+  return undefined;
+}
+
+/** Update one project view and, when it is active, mirror it to the top level. */
+function updateView(ws: string, patch: Partial<ProjectView>): void {
+  if (!ws) return;
+  const state = useStore.getState();
+  const view = viewOf(state, ws);
+  const nextView: ProjectView = { ...view, ...patch, workspace: ws };
+  const views = { ...state.projectViews, [ws]: nextView };
+  const setPatch: Partial<Store> = { projectViews: views };
+  if (ws === currentWorkspace(state)) Object.assign(setPatch, applyActiveView(ws, views));
+  useStore.setState(setPatch);
+}
+
+/** Remove a session from every project view and from the active mirrors. */
+function removeSessionFromViews(id: string): void {
+  const state = useStore.getState();
+  const views: Record<string, ProjectView> = {};
+  for (const [ws, view] of Object.entries(state.projectViews)) {
+    const hasSession = view.sessions.some((session) => session.id === id);
+    const hadTab = view.openTabs.includes(id);
+    const wasSelected = view.selectedSession === id;
+    if (!hasSession && !hadTab && !wasSelected) {
+      views[ws] = view;
+      continue;
+    }
+    views[ws] = {
+      ...view,
+      sessions: hasSession ? view.sessions.filter((session) => session.id !== id) : view.sessions,
+      openTabs: hadTab ? view.openTabs.filter((tab) => tab !== id) : view.openTabs,
+      selectedSession: wasSelected ? null : view.selectedSession,
+    };
+  }
+  const active = currentWorkspace(state);
+  const patch: Partial<Store> = {
+    projectViews: views,
+    sessions: state.sessions.filter((session) => session.id !== id),
+    selectedSession: state.selectedSession === id ? null : state.selectedSession,
+    openTabs: state.openTabs.filter((tab) => tab !== id),
+  };
+  if (views[active]) Object.assign(patch, applyActiveView(active, views));
+  useStore.setState(patch);
+}
+
+/** Call `listMessages`, omitting trailing args so old call assertions still hold. */
+function callListMessages(id: string, limit: number | undefined, ws: string | undefined) {
+  if (limit !== undefined) return listMessages(id, limit, ws);
+  if (ws !== undefined) return listMessages(id, undefined, ws);
+  return listMessages(id);
+}
+
+function callAbort(id: string, ws: string | undefined) {
+  return ws !== undefined ? abortSession(id, ws) : abortSession(id);
+}
+
+function callReplyPermission(
+  sessionID: string,
+  permissionID: string,
+  response: 'once' | 'always' | 'reject',
+  ws: string | undefined,
+) {
+  return ws !== undefined
+    ? replyPermission(sessionID, permissionID, response, ws)
+    : replyPermission(sessionID, permissionID, response);
+}
+
+function callReplyQuestion(
+  sessionID: string,
+  requestID: string,
+  answers: string[][],
+  ws: string | undefined,
+) {
+  return ws !== undefined
+    ? replyQuestion(sessionID, requestID, answers, ws)
+    : replyQuestion(sessionID, requestID, answers);
+}
+
+function callRejectQuestion(sessionID: string, requestID: string, ws: string | undefined) {
+  return ws !== undefined
+    ? rejectQuestion(sessionID, requestID, ws)
+    : rejectQuestion(sessionID, requestID);
+}
+
+function sessionRefetchSoon(ws: string) {
+  if (!ws) return;
+  const existing = refetchTimers[ws];
+  if (existing) clearTimeout(existing);
+  refetchTimers[ws] = setTimeout(() => {
+    delete refetchTimers[ws];
+    const active = currentWorkspace(useStore.getState());
+    const fetchSessions = ws !== active ? listSessions(ws) : listSessions();
+    fetchSessions
+      .then((sessions) => useStore.getState().setSessions(sessions, ws))
       .catch(() => {});
   }, 400);
 }
@@ -179,6 +404,8 @@ function normalizeQuestion(props: Record<string, unknown>): QuestionRequest | nu
 
 export const useStore = create<Store>((set, get) => ({
   office: null,
+  activeWorkspace: '',
+  projectViews: {},
   agents: [],
   providers: null,
   sessions: [],
@@ -219,78 +446,166 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   syncOffice: (office, force = false) => {
-    const prev = get().office;
-    const workspaceChanged =
-      !prev ||
-      normalizeWorkspacePath(prev.workspace) !== normalizeWorkspacePath(office.workspace);
-
-    if (workspaceChanged) {
-      const epoch = ++workspaceEpoch;
-      // A workspace switch restarts the server in another project. The old
-      // session list, selection, transcripts, permissions and model/agent
-      // choices are all invalid for the new project — drop them before any
-      // prompt can be routed to a session from the previous workspace.
-      set({
-        office,
-        sessions: [],
-        selectedSession: null,
-        openTabs: [],
-        messages: {},
-        busySessions: {},
-        permissions: [],
-        questions: [],
-        mode: '',
-        model: null,
-        historyOpen: false,
-        logsOpen: false,
-        ready: false,
-      });
-      if (office.status === 'active') void syncWorkspaceData(epoch);
-      return;
-    }
-
-    set({ office, ...(force ? { busySessions: {} } : {}) });
-    if (office.status === 'active' && (prev?.status !== 'active' || force)) {
-      void syncWorkspaceData(++workspaceEpoch);
-    }
-  },
-
-  setSessions: (sessions) => {
-    const workspace = get().office?.workspace;
-    const scoped = workspace
-      ? sessions.filter((s) => sessionInWorkspace(s, workspace))
-      : sessions;
-    const sorted = scoped.toSorted((a, b) => (b.time?.created ?? 0) - (a.time?.created ?? 0));
-    const root =
-      sorted.find((s) => !s.parentID && s.agent === 'orchestrator') ??
-      sorted.find((s) => !s.parentID);
     const current = get();
-    const state: Partial<Store> = { sessions: sorted };
-    if (!current.mode && root?.agent) {
-      state.mode = root.agent;
+    const prevActive = current.activeWorkspace || (current.office ? activeWorkspaceOf(current.office) : '');
+    const nextActive = activeWorkspaceOf(office);
+    const projects = projectsOf(office);
+    const views = { ...current.projectViews };
+
+    const activeChanged = prevActive !== nextActive;
+
+    // Persist the current mirrors into the project we are leaving so its
+    // sessions/selection survive a round-trip. Never wipe another project.
+    if (prevActive && activeChanged) {
+      const prevView = views[prevActive] ?? emptyView(prevActive);
+      views[prevActive] = {
+        ...prevView,
+        workspace: prevActive,
+        agents: current.agents,
+        providers: current.providers,
+        sessions: current.sessions,
+        selectedSession: current.selectedSession,
+        openTabs: current.openTabs,
+        mode: current.mode,
+        model: current.model,
+        ready: current.ready,
+      };
     }
-    if (!current.model && root?.model?.providerID && root.model.id) {
-      state.model = { providerID: root.model.providerID, modelID: root.model.id };
+
+    // Ensure a view exists for the new active project and every open project.
+    // When the active project is unchanged and only the top-level mirrors were
+    // populated (legacy snapshot), seed its view from those mirrors so we do
+    // not refetch state we already have.
+    if (nextActive && !views[nextActive]) {
+      views[nextActive] =
+        nextActive === prevActive
+          ? { ...viewOf(current, nextActive), workspace: nextActive }
+          : emptyView(nextActive);
     }
-    if (current.selectedSession && !sorted.some((s) => s.id === current.selectedSession)) {
-      state.selectedSession = null;
+    for (const project of projects) {
+      if (!views[project.workspace]) views[project.workspace] = emptyView(project.workspace);
     }
-    set(state);
+    // Drop views for projects that are no longer open.
+    const openWorkspaces = new Set(projects.map((project) => project.workspace));
+    if (nextActive) openWorkspaces.add(nextActive);
+    for (const ws of Object.keys(views)) {
+      if (!openWorkspaces.has(ws)) delete views[ws];
+    }
+
+    if (force && nextActive && views[nextActive]) {
+      views[nextActive] = { ...views[nextActive], loaded: false };
+    }
+
+    const view = views[nextActive] ?? emptyView(nextActive);
+    const nextProject = projects.find((project) => project.workspace === nextActive);
+    const nextStatus = nextProject?.status ?? office.status;
+    const prevStatus = current.office?.status;
+    const ready = nextStatus === 'active' ? view.ready : true;
+
+    if (activeChanged || prevStatus !== nextStatus || force) workspaceEpoch++;
+
+    set({
+      office,
+      activeWorkspace: nextActive,
+      projectViews: views,
+      ...applyActiveView(nextActive, views),
+      ready,
+    });
+
+    // Active project: (re)load when it just became active, came online, was
+    // forced, or has never been loaded.
+    if (
+      nextStatus === 'active' &&
+      (activeChanged || prevStatus !== 'active' || force || !view.loaded)
+    ) {
+      void loadProject(nextActive, force);
+    }
+
+    // Background projects that are online but not yet hydrated.
+    for (const project of projects) {
+      if (project.workspace === nextActive) continue;
+      if (project.status !== 'active') continue;
+      const otherView = views[project.workspace];
+      if (otherView && !otherView.loaded) void loadProject(project.workspace);
+    }
   },
 
-  upsertSession: (session) => {
-    const workspace = get().office?.workspace;
-    // Ignore events for sessions from a project we are no longer looking at.
-    if (workspace && !sessionInWorkspace(session, workspace)) return;
-    const sessions = get().sessions;
+  activateProject: async (ws) => {
+    try {
+      const next = await activateProjectBridge(ws);
+      get().syncOffice(next, true);
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : 'Could not switch project', 'err');
+    }
+  },
+
+  openProject: async (ws) => {
+    try {
+      const next = await openProjectBridge(ws);
+      get().syncOffice(next, true);
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : 'Could not open project', 'err');
+    }
+  },
+
+  closeProject: async (ws) => {
+    try {
+      const next = await closeProjectBridge(ws);
+      get().syncOffice(next, true);
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : 'Could not close project', 'err');
+    }
+  },
+
+  setSessions: (sessions, ws) => {
+    const current = get();
+    const targetWs = ws ?? currentWorkspace(current);
+    if (!targetWs) return;
+    const view = viewOf(current, targetWs);
+    const sorted = scopeSessions(sessions, targetWs);
+    const root = firstRoot(sorted);
+    const nextView: ProjectView = { ...view, workspace: targetWs, sessions: sorted };
+    if (!nextView.mode && root?.agent) {
+      nextView.mode = root.agent;
+    }
+    if (!nextView.model && root?.model?.providerID && root.model.id) {
+      nextView.model = { providerID: root.model.providerID, modelID: root.model.id };
+    }
+    if (nextView.selectedSession && !sorted.some((s) => s.id === nextView.selectedSession)) {
+      nextView.selectedSession = null;
+    }
+    const views = { ...current.projectViews, [targetWs]: nextView };
+    const patch: Partial<Store> = { projectViews: views };
+    if (targetWs === currentWorkspace(current)) {
+      Object.assign(patch, applyActiveView(targetWs, views));
+    }
+    set(patch);
+  },
+
+  upsertSession: (session, ws) => {
+    const current = get();
+    const active = currentWorkspace(current);
+    const targetWs = ws ?? session.directory ?? active;
+    if (!targetWs) return;
+    const view = viewOf(current, targetWs);
+    const sessions = view.sessions;
     const idx = sessions.findIndex((s) => s.id === session.id);
+    let nextSessions: OpencodeSession[];
     if (idx === -1) {
-      set({ sessions: [session, ...sessions] });
+      nextSessions = [session, ...sessions];
     } else {
       const next = sessions.slice();
       next[idx] = { ...next[idx], ...session };
-      set({ sessions: next });
+      nextSessions = next;
     }
+    nextSessions = nextSessions.toSorted(
+      (a, b) => (b.time?.created ?? 0) - (a.time?.created ?? 0),
+    );
+    const nextView: ProjectView = { ...view, workspace: targetWs, sessions: nextSessions };
+    const views = { ...current.projectViews, [targetWs]: nextView };
+    const patch: Partial<Store> = { projectViews: views };
+    if (targetWs === active) Object.assign(patch, applyActiveView(targetWs, views));
+    set(patch);
   },
 
   appendPart: (part, message) => {
@@ -331,7 +646,16 @@ export const useStore = create<Store>((set, get) => ({
 
   setPermission: (permission) => {
     if (get().autoApprove) {
-      void replyPermission(permission.sessionID, permission.id, 'always').catch(() => {});
+      const passWs =
+        permission.workspace && permission.workspace !== currentWorkspace(get())
+          ? permission.workspace
+          : undefined;
+      void callReplyPermission(
+        permission.sessionID,
+        permission.id,
+        'always',
+        passWs,
+      ).catch(() => {});
       return;
     }
     const existing = get().permissions;
@@ -347,6 +671,8 @@ export const useStore = create<Store>((set, get) => ({
     const existing = get().questions;
     if (existing.some((q) => q.id === question.id)) return;
     set({ questions: [...existing, question] });
+    // A question from a background project must not steal the active terminal.
+    if (question.workspace && question.workspace !== currentWorkspace(get())) return;
     const selected = get().selectedSession;
     if (!selected) {
       get().openSession(question.sessionID);
@@ -364,7 +690,11 @@ export const useStore = create<Store>((set, get) => ({
     if (!question) return;
     get().resolveQuestion(id);
     try {
-      await replyQuestion(question.sessionID, question.id, answers);
+      const passWs =
+        question.workspace && question.workspace !== currentWorkspace(get())
+          ? question.workspace
+          : undefined;
+      await callReplyQuestion(question.sessionID, question.id, answers, passWs);
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Answer failed', 'err');
       set({ questions: [...get().questions, question] });
@@ -376,7 +706,11 @@ export const useStore = create<Store>((set, get) => ({
     if (!question) return;
     get().resolveQuestion(id);
     try {
-      await rejectQuestion(question.sessionID, question.id);
+      const passWs =
+        question.workspace && question.workspace !== currentWorkspace(get())
+          ? question.workspace
+          : undefined;
+      await callRejectQuestion(question.sessionID, question.id, passWs);
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Reject failed', 'err');
       set({ questions: [...get().questions, question] });
@@ -390,22 +724,22 @@ export const useStore = create<Store>((set, get) => ({
       state.pushToast('Server is switching — try again', 'err');
       return;
     }
-    if (promptInFlight) return;
-    promptInFlight = true;
+    const ws = currentWorkspace(state);
+    if (promptInFlight.has(ws)) return;
+    promptInFlight.add(ws);
     const startEpoch = workspaceEpoch;
     let busyTargetId: string | null = null;
     try {
-      const workspace = get().office?.workspace;
-      const inWorkspace = (session: OpencodeSession) => sessionInWorkspace(session, workspace);
+      const view = viewOf(state, ws);
+      const inWorkspace = (session: OpencodeSession) => sessionInWorkspace(session, ws);
 
-      // Only reuse a selected session that actually belongs to the active
-      // workspace. After a workspace switch the old selection is stale.
-      let target = state.selectedSession
-        ? state.sessions.find((s) => s.id === state.selectedSession && inWorkspace(s))
+      // Only reuse a selection that actually belongs to the active project.
+      let target = view.selectedSession
+        ? view.sessions.find((s) => s.id === view.selectedSession && inWorkspace(s))
         : undefined;
 
       if (!target) {
-        const roots = state.sessions.filter(
+        const roots = view.sessions.filter(
           (s) => !s.parentID && !s.time?.archived && inWorkspace(s),
         );
         target =
@@ -420,15 +754,19 @@ export const useStore = create<Store>((set, get) => ({
         });
         if (created?.id) {
           sessionListSeq++;
-          get().upsertSession(created);
+          get().upsertSession(created, ws);
           target = created;
-          set({ selectedSession: created.id });
+          updateView(ws, { selectedSession: created.id });
         }
       }
       if (!target) throw new Error('Could not create a session');
-      // Last line of defence: never prompt a session in another directory.
+      // Last line of defence: never prompt a session in another project.
       if (!inWorkspace(target)) throw new Error('Session belongs to another workspace');
-      if (startEpoch !== workspaceEpoch || get().office?.status !== 'active') {
+      if (
+        startEpoch !== workspaceEpoch ||
+        get().office?.status !== 'active' ||
+        currentWorkspace(get()) !== ws
+      ) {
         throw new Error('Workspace changed — prompt cancelled');
       }
 
@@ -448,46 +786,62 @@ export const useStore = create<Store>((set, get) => ({
       busyTargetId = target.id;
       get().setSessionBusy(target.id, true);
 
+      // No workspace arg: the prompt is routed to the active project's server.
       const res = await request('POST', `/session/${encodeURIComponent(target.id)}/prompt_async`, body);
       if (!res.ok) throw new Error(res.error || `Prompt failed (${res.status})`);
 
-      set({ selectedSession: target.id, logsOpen: true });
+      updateView(ws, { selectedSession: target.id });
+      set({ logsOpen: true });
       get().closeHistory();
     } catch (err) {
       if (busyTargetId) get().setSessionBusy(busyTargetId, false);
       get().pushToast(err instanceof Error ? err.message : 'Prompt failed', 'err');
     } finally {
-      promptInFlight = false;
+      promptInFlight.delete(ws);
     }
   },
 
   openSession: (id) => {
     const state = get();
-    const session = state.sessions.find((s) => s.id === id);
+    const ws = currentWorkspace(state);
+    const view = viewOf(state, ws);
+    const session = view.sessions.find((s) => s.id === id);
     // Refuse sessions that belong to a different project.
-    if (session && !sessionInWorkspace(session, state.office?.workspace)) return;
-    const tabs = state.openTabs.includes(id) ? state.openTabs : [...state.openTabs, id];
-    set({ selectedSession: id, openTabs: tabs, logsOpen: true });
+    if (session && !sessionInWorkspace(session, ws)) return;
+    const tabs = view.openTabs.includes(id) ? view.openTabs : [...view.openTabs, id];
+    updateView(ws, { selectedSession: id, openTabs: tabs });
+    set({ logsOpen: true });
     void get().loadMessages(id);
   },
 
-  closeSession: () => set({ selectedSession: null, logsOpen: false }),
+  closeSession: () => {
+    updateView(currentWorkspace(get()), { selectedSession: null });
+    set({ logsOpen: false });
+  },
+
   closeTab: (id) => {
     const state = get();
-    const tabs = state.openTabs.filter((t) => t !== id);
-    let next = state.selectedSession;
+    const ws = currentWorkspace(state);
+    const view = viewOf(state, ws);
+    const tabs = view.openTabs.filter((t) => t !== id);
+    let next = view.selectedSession;
     if (next === id) {
       next = tabs.at(-1) ?? null;
     }
-    set({ openTabs: tabs, selectedSession: next, logsOpen: next != null && state.logsOpen });
+    updateView(ws, { openTabs: tabs, selectedSession: next });
+    set({ logsOpen: next != null && state.logsOpen });
     if (next) void get().loadMessages(next);
   },
 
-  loadMessages: async (id) => {
-    const epoch = workspaceEpoch;
+  loadMessages: async (id, limit, ws) => {
+    const state = get();
+    const active = currentWorkspace(state);
+    const targetWs = ws ?? findOwningWorkspace(state, id) ?? active;
+    // The bridge targets the active project by default; only pass a workspace
+    // for a background project (keeps default-call assertions intact).
+    const passWs = targetWs && targetWs !== active ? targetWs : undefined;
     try {
-      const list = await listMessages(id);
-      if (epoch !== workspaceEpoch) return;
+      const list = await callListMessages(id, limit, passWs);
       set({ messages: { ...get().messages, [id]: list } });
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Could not load messages', 'err');
@@ -496,25 +850,48 @@ export const useStore = create<Store>((set, get) => ({
 
   /** Seed each active session with the tail of its transcript (bubble summaries). */
   prefetchMessages: async (ids) => {
+    const state = get();
+    const active = currentWorkspace(state);
     const missing = ids.filter((id) => id && !get().messages[id]);
     if (missing.length === 0) return;
+
+    // Group sessions by owning project so background transcripts are fetched
+    // from the correct server.
+    const groups = new Map<string, string[]>();
+    for (const id of missing) {
+      const ws = findOwningWorkspace(state, id) ?? active;
+      const bucket = groups.get(ws);
+      if (bucket) bucket.push(id);
+      else groups.set(ws, [id]);
+    }
+
     await Promise.all(
-      missing.map(async (id) => {
-        try {
-          const tail = await listMessages(id, 8);
-          if (!get().messages[id]) {
-            set({ messages: { ...get().messages, [id]: tail } });
+      [...groups.entries()].flatMap(([ws, list]) =>
+        list.map(async (id) => {
+          const passWs = ws && ws !== active ? ws : undefined;
+          try {
+            const tail =
+              passWs !== undefined
+                ? await listMessages(id, 8, passWs)
+                : await listMessages(id, 8);
+            if (!get().messages[id]) {
+              set({ messages: { ...get().messages, [id]: tail } });
+            }
+          } catch {
+            /* non-fatal: bubble falls back to "Waiting…" */
           }
-        } catch {
-          /* non-fatal: bubble falls back to "Waiting…" */
-        }
-      }),
+        }),
+      ),
     );
   },
 
   abort: async (id) => {
+    const state = get();
+    const active = currentWorkspace(state);
+    const owning = findOwningWorkspace(state, id);
+    const passWs = owning && owning !== active ? owning : undefined;
     try {
-      await abortSession(id);
+      await callAbort(id, passWs);
       get().pushToast('Abort requested', 'ok');
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Abort failed', 'err');
@@ -526,7 +903,11 @@ export const useStore = create<Store>((set, get) => ({
     if (!permission) return;
     get().resolvePermission(id);
     try {
-      await replyPermission(permission.sessionID, permission.id, response);
+      const passWs =
+        permission.workspace && permission.workspace !== currentWorkspace(get())
+          ? permission.workspace
+          : undefined;
+      await callReplyPermission(permission.sessionID, permission.id, response, passWs);
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Permission reply failed', 'err');
       set({ permissions: [...get().permissions, permission] });
@@ -537,15 +918,25 @@ export const useStore = create<Store>((set, get) => ({
     const next = !get().autoApprove;
     set({ autoApprove: next });
     if (next) {
+      const active = currentWorkspace(get());
       for (const p of get().permissions) {
-        void replyPermission(p.sessionID, p.id, 'always').catch(() => {});
+        const passWs = p.workspace && p.workspace !== active ? p.workspace : undefined;
+        void callReplyPermission(p.sessionID, p.id, 'always', passWs).catch(() => {});
       }
       set({ permissions: [] });
     }
   },
 
-  setMode: (mode) => set({ mode }),
-  setModel: (model) => set({ model }),
+  setMode: (mode) => {
+    const ws = currentWorkspace(get());
+    if (ws) updateView(ws, { mode });
+    else set({ mode });
+  },
+  setModel: (model) => {
+    const ws = currentWorkspace(get());
+    if (ws) updateView(ws, { model });
+    else set({ model });
+  },
   setVariant: (variant) => set({ variant }),
 
   toggleHistory: () => set({ historyOpen: !get().historyOpen }),
@@ -555,12 +946,13 @@ export const useStore = create<Store>((set, get) => ({
   toggleLogs: () => set({ logsOpen: !get().logsOpen }),
 
   refreshSessions: async () => {
+    const state = get();
+    const ws = currentWorkspace(state);
     const seq = ++sessionListSeq;
-    const epoch = workspaceEpoch;
     try {
       const sessions = await listSessions();
-      if (seq !== sessionListSeq || epoch !== workspaceEpoch) return;
-      if (Array.isArray(sessions)) get().setSessions(sessions);
+      if (seq !== sessionListSeq) return;
+      if (Array.isArray(sessions)) get().setSessions(sessions, ws || undefined);
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Could not refresh sessions', 'err');
     }
@@ -572,19 +964,24 @@ export const useStore = create<Store>((set, get) => ({
       state.pushToast('Server is switching — try again', 'err');
       return null;
     }
+    const ws = currentWorkspace(state);
     try {
       const created = await apiPost<OpencodeSession>('/session', {
         title: 'Office Session',
         agent: state.mode || 'orchestrator',
       });
       if (!created?.id) throw new Error('Could not create a session');
-      if (!sessionInWorkspace(created, state.office?.workspace)) {
+      if (!sessionInWorkspace(created, ws)) {
         throw new Error('Server created a session in another workspace');
       }
       sessionListSeq++;
-      get().upsertSession(created);
-      const tabs = get().openTabs.includes(created.id) ? get().openTabs : [...get().openTabs, created.id];
-      set({ selectedSession: created.id, openTabs: tabs, historyOpen: false, logsOpen: true });
+      get().upsertSession(created, ws);
+      const view = viewOf(get(), ws);
+      const tabs = view.openTabs.includes(created.id)
+        ? view.openTabs
+        : [...view.openTabs, created.id];
+      updateView(ws, { selectedSession: created.id, openTabs: tabs });
+      set({ historyOpen: false, logsOpen: true });
       await get().loadMessages(created.id);
       return created.id;
     } catch (err) {
@@ -604,8 +1001,8 @@ export const useStore = create<Store>((set, get) => ({
 
   retryServer: async () => {
     try {
-      set({ ready: false, sessions: [], selectedSession: null, messages: {}, busySessions: {}, permissions: [], questions: [] });
-      const office = await restartServer();
+      const ws = currentWorkspace(get());
+      const office = await restartServer(ws || undefined);
       get().syncOffice(office, true);
       if (office.status !== 'active') set({ ready: true });
     } catch (err) {
@@ -617,27 +1014,27 @@ export const useStore = create<Store>((set, get) => ({
 
 /* ------------------------------- helpers -------------------------------- */
 
-async function fetchAgents(): Promise<AgentInfo[]> {
+async function fetchAgents(ws?: string): Promise<AgentInfo[]> {
   try {
-    const agents = await apiGet<AgentInfo[]>('/agent');
+    const agents = await apiGet<AgentInfo[]>('/agent', ws);
     return Array.isArray(agents) ? agents : [];
   } catch {
     return [];
   }
 }
 
-async function fetchProviders(): Promise<ProvidersResponse | null> {
+async function fetchProviders(ws?: string): Promise<ProvidersResponse | null> {
   try {
-    const providers = await apiGet<ProvidersResponse>('/config/providers');
+    const providers = await apiGet<ProvidersResponse>('/config/providers', ws);
     return providers?.providers ? providers : null;
   } catch {
     return null;
   }
 }
 
-async function fetchSessions(): Promise<OpencodeSession[] | null> {
+async function fetchSessions(ws?: string): Promise<OpencodeSession[] | null> {
   try {
-    const sessions = await listSessions();
+    const sessions = await listSessions(ws);
     return Array.isArray(sessions) ? sessions : null;
   } catch {
     /* server might still be warming */
@@ -646,44 +1043,75 @@ async function fetchSessions(): Promise<OpencodeSession[] | null> {
 }
 
 /**
- * Load agents/providers/sessions for the current workspace. Results are
- * discarded when another workspace transition happened while waiting, so a
- * slow request from the previous project can never repopulate the new state.
+ * Load agents/providers/sessions for one project. Results are discarded when a
+ * newer load for the same project started while waiting, so a slow request can
+ * never overwrite fresher data. Other projects are untouched.
  */
-async function syncWorkspaceData(epoch: number): Promise<void> {
+async function loadProject(ws: string, _force = false): Promise<void> {
+  if (!ws) return;
+  const seq = (projectLoadSeq[ws] ?? 0) + 1;
+  projectLoadSeq[ws] = seq;
+
   const [agents, providers, sessions] = await Promise.all([
-    fetchAgents(),
-    fetchProviders(),
-    fetchSessions(),
+    fetchAgents(ws),
+    fetchProviders(ws),
+    fetchSessions(ws),
   ]);
-  if (epoch !== workspaceEpoch) return;
-  useStore.setState({ agents });
-  if (providers) useStore.setState({ providers });
-  if (sessions) useStore.getState().setSessions(sessions);
-  useStore.setState({ ready: true });
+  if (projectLoadSeq[ws] !== seq) return;
+
+  const state = useStore.getState();
+  const view = viewOf(state, ws);
+  const scoped = sessions ? scopeSessions(sessions, ws) : view.sessions;
+  const root = firstRoot(scoped);
+  const nextView: ProjectView = {
+    ...view,
+    workspace: ws,
+    agents,
+    providers: providers ?? view.providers,
+    sessions: scoped,
+    loaded: true,
+    ready: true,
+  };
+  if (!nextView.mode && root?.agent) {
+    nextView.mode = root.agent;
+  }
+  if (!nextView.model && root?.model?.providerID && root.model.id) {
+    nextView.model = { providerID: root.model.providerID, modelID: root.model.id };
+  }
+  if (
+    nextView.selectedSession &&
+    !scoped.some((session) => session.id === nextView.selectedSession)
+  ) {
+    nextView.selectedSession = null;
+  }
+
+  const latest = useStore.getState();
+  const views = { ...latest.projectViews, [ws]: nextView };
+  const patch: Partial<Store> = { projectViews: views };
+  if (ws === currentWorkspace(latest)) {
+    Object.assign(patch, applyActiveView(ws, views));
+  }
+  useStore.setState(patch);
 }
 
 function handleEvent(event: EventEnvelope<Record<string, unknown>>) {
   const store = useStore.getState();
   const props = event.properties ?? {};
+  const ws = event.workspace ?? currentWorkspace(store);
 
   switch (event.type) {
     case 'session.created':
     case 'session.updated': {
       const info = (props.info as OpencodeSession) ?? (props.session as OpencodeSession);
-      if (info?.id) store.upsertSession(info);
+      if (info?.id) store.upsertSession(info, ws);
       break;
     }
     case 'session.deleted': {
       const info = (props.info as OpencodeSession) ?? (props.session as OpencodeSession);
       const id = info?.id ?? (props.sessionID as string);
       if (id) {
-        useStore.setState({
-          sessions: useStore.getState().sessions.filter((s) => s.id !== id),
-        });
+        removeSessionFromViews(id);
         store.setSessionBusy(id, false);
-        const cur = useStore.getState().selectedSession;
-        if (cur === id) useStore.setState({ selectedSession: null });
       }
       break;
     }
@@ -701,7 +1129,7 @@ function handleEvent(event: EventEnvelope<Record<string, unknown>>) {
         if (info.role === 'assistant' && !info.time?.completed) {
           store.setSessionBusy(info.sessionID, true);
         }
-        sessionRefetchSoon();
+        sessionRefetchSoon(ws);
       }
       break;
     }
@@ -717,7 +1145,7 @@ function handleEvent(event: EventEnvelope<Record<string, unknown>>) {
     case 'permission.asked':
     case 'permission.updated': {
       const permission = normalizePermission(props);
-      if (permission) store.setPermission(permission);
+      if (permission) store.setPermission({ ...permission, workspace: ws });
       break;
     }
     case 'permission.replied': {
@@ -728,7 +1156,7 @@ function handleEvent(event: EventEnvelope<Record<string, unknown>>) {
     case 'question.asked':
     case 'question.v2.asked': {
       const question = normalizeQuestion(props);
-      if (question) store.setQuestion(question);
+      if (question) store.setQuestion({ ...question, workspace: ws });
       break;
     }
     case 'question.replied':
@@ -747,7 +1175,7 @@ function handleEvent(event: EventEnvelope<Record<string, unknown>>) {
       const id = (props.sessionID as string) ?? ((props.info as OpencodeSession)?.id as string);
       if (id) {
         store.setSessionBusy(id, false);
-        sessionRefetchSoon();
+        sessionRefetchSoon(ws);
       }
       break;
     }
@@ -757,7 +1185,7 @@ function handleEvent(event: EventEnvelope<Record<string, unknown>>) {
         const status = readSessionStatus(props)?.toLowerCase() ?? null;
         if (status && BUSY_STATUSES.has(status)) store.setSessionBusy(id, true);
         else if (status && IDLE_STATUSES.has(status)) store.setSessionBusy(id, false);
-        sessionRefetchSoon();
+        sessionRefetchSoon(ws);
       }
       break;
     }
@@ -767,7 +1195,7 @@ function handleEvent(event: EventEnvelope<Record<string, unknown>>) {
         store.setSessionBusy(id, false);
         const err = props.error as { message?: string } | undefined;
         if (err?.message) store.pushToast(err.message, 'err');
-        sessionRefetchSoon();
+        sessionRefetchSoon(ws);
       }
       break;
     }
@@ -783,5 +1211,7 @@ if (typeof window !== 'undefined') {
     unsubState = null;
     unsubEvent = null;
     initialised = false;
+    for (const timer of Object.values(refetchTimers)) clearTimeout(timer);
+    for (const key of Object.keys(refetchTimers)) delete refetchTimers[key];
   });
 }

@@ -59,6 +59,10 @@
 }
 
 .workspace-menu-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 7px 10px 4px;
   font-size: 7px;
   letter-spacing: 0.08em;
@@ -66,6 +70,23 @@
   background: var(--slate-800);
   border-bottom: 1px dashed #2c3140;
   text-transform: uppercase;
+}
+
+.workspace-menu-subhead + .workspace-item {
+  margin-top: 2px;
+}
+
+.workspace-menu-subhead + .workspace-menu-subhead {
+  margin-top: 6px;
+}
+
+.workspace-menu-cap {
+  flex: 0 0 auto;
+  font-size: 7px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  text-transform: uppercase;
+  white-space: nowrap;
 }
 
 /* --------------------------------- list --------------------------------- */
@@ -154,6 +175,56 @@
 .workspace-item:hover .workspace-item-path,
 .workspace-item.is-active .workspace-item-path {
   color: #c9d3ef;
+}
+
+/* ----------------------------- open status ------------------------------ */
+
+.workspace-open-status {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.workspace-open-status.is-active {
+  background: var(--green);
+  box-shadow: 0 0 6px var(--green);
+}
+
+.workspace-open-status.is-starting {
+  background: var(--amber);
+}
+
+.workspace-open-status.is-idle {
+  background: #6f7785;
+}
+
+.workspace-open-status.is-disconnected {
+  background: #c96b5a;
+}
+
+.workspace-open-status.is-error {
+  background: #e0574f;
+}
+
+.workspace-open-badge {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 2px 5px;
+  background: var(--slate-800);
+  border: 1px solid var(--slate-600);
+  color: var(--muted);
+  font-family: var(--font-pixel);
+  font-size: 7px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.workspace-item:hover .workspace-open-badge,
+.workspace-item.is-active .workspace-open-badge {
+  color: #c9d3ef;
+  border-color: var(--slate-500, #3a4157);
 }
 
 /* -------------------------------- badge --------------------------------- */

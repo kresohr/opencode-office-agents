@@ -10,10 +10,21 @@ import { IconRail, type RailView } from './ui/IconRail';
 import { Sidebar, type SidebarSection } from './ui/Sidebar';
 import { RoomPanel } from './ui/RoomPanel';
 import { FilesPanel } from './ui/FilesPanel';
+import { FileEditor } from './ui/FileEditor';
 import { AgentBubble, type AgentBubbleData, type BubbleIcon } from './ui/AgentBubble';
 import { useStore } from './state/store';
+import {
+  openProject as openProjectBridge,
+  pickWorkspace,
+  setWorkspace as setWorkspaceBridge,
+} from './lib/office';
 import { agentLabel, newestPart, resolveModelName, sessionInWorkspace, summarizePart } from './lib/format';
 import { buildScene, sceneSessionIds } from './lib/scene';
+
+/** Actions the multi-project store lane is adding; read them defensively. */
+interface MultiProjectActions {
+  openProject?: (ws: string) => Promise<unknown> | void;
+}
 
 function iconFor(permission: boolean, part: ReturnType<typeof newestPart>): BubbleIcon | null {
   if (permission) return 'alert';
@@ -47,13 +58,27 @@ export default function App() {
   const retryServer = useStore((s) => s.retryServer);
   const prefetchMessages = useStore((s) => s.prefetchMessages);
   const openSession = useStore((s) => s.openSession);
+  const syncOffice = useStore((s) => s.syncOffice);
+  const pushToast = useStore((s) => s.pushToast);
+  const openProjectAction = useStore((s) => (s as unknown as MultiProjectActions).openProject);
 
   const [configOpen, setConfigOpen] = useState(false);
   const [viewTick, setViewTick] = useState(0);
   const [activeRail, setActiveRail] = useState<RailView>('room');
   const [filesOpen, setFilesOpen] = useState(false);
+  const [editingPath, setEditingPath] = useState<string | null>(null);
   const [sideFocus, setSideFocus] = useState<{ section: SidebarSection; tick: number } | null>(null);
   const focusSeq = useRef(0);
+  const editingDirtyRef = useRef(false);
+
+  const handleEditorDirty = useCallback((dirty: boolean) => {
+    editingDirtyRef.current = dirty;
+  }, []);
+
+  const confirmLeaveEditor = useCallback(() => {
+    if (!editingDirtyRef.current) return true;
+    return window.confirm('Discard unsaved changes?');
+  }, []);
 
   const onViewChange = useCallback(() => setViewTick((tick) => tick + 1), []);
 
@@ -140,10 +165,12 @@ export default function App() {
   }, []);
 
   const closeFiles = useCallback(() => {
+    if (!confirmLeaveEditor()) return;
     setFilesOpen(false);
+    setEditingPath(null);
     setActiveRail('room');
     focusRoom();
-  }, [focusRoom]);
+  }, [confirmLeaveEditor, focusRoom]);
 
   const handleRail = useCallback(
     (view: RailView) => {
@@ -157,7 +184,9 @@ export default function App() {
         return;
       }
 
+      if (!confirmLeaveEditor()) return;
       setFilesOpen(false);
+      setEditingPath(null);
       setActiveRail(view);
       if (view === 'room') {
         focusRoom();
@@ -170,19 +199,38 @@ export default function App() {
       }
       setConfigOpen(true);
     },
-    [closeFiles, filesOpen, focusRoom],
+    [closeFiles, confirmLeaveEditor, filesOpen, focusRoom],
   );
 
   const openConfig = useCallback(() => {
+    if (!confirmLeaveEditor()) return;
     setFilesOpen(false);
+    setEditingPath(null);
     setActiveRail('settings');
     setConfigOpen(true);
-  }, []);
+  }, [confirmLeaveEditor]);
 
   const closeConfig = useCallback(() => {
     setConfigOpen(false);
     setActiveRail('room');
   }, []);
+
+  /** Boot overlay action: pick a folder, then open it as a project. */
+  const openProjectFromPicker = useCallback(async () => {
+    try {
+      const picked = await pickWorkspace();
+      if (!picked) return;
+      if (openProjectAction) {
+        await openProjectAction(picked);
+      } else {
+        const open = typeof openProjectBridge === 'function' ? openProjectBridge : setWorkspaceBridge;
+        const next = await open(picked);
+        syncOffice(next, true);
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not open project', 'err');
+    }
+  }, [openProjectAction, syncOffice, pushToast]);
 
   const status = office?.status;
   const showBoot = !hasBridge || !ready || status !== 'active';
@@ -194,11 +242,23 @@ export default function App() {
 
       <div className="os-body">
         <IconRail active={activeRail} onSelect={handleRail} />
-        <Sidebar focusSection={sideFocus?.section} focusTick={sideFocus?.tick} />
+        <Sidebar
+          activeView={activeRail}
+          focusSection={sideFocus?.section}
+          focusTick={sideFocus?.tick}
+        />
 
         <main className="os-main">
           {filesOpen ? (
-            <FilesPanel onClose={closeFiles} />
+            editingPath ? (
+              <FileEditor
+                path={editingPath}
+                onClose={() => setEditingPath(null)}
+                onDirtyChange={handleEditorDirty}
+              />
+            ) : (
+              <FilesPanel onClose={closeFiles} onEditFile={setEditingPath} />
+            )
           ) : (
             <RoomPanel working={busyCount} sessionsLive={sessionsLive} agents={agentCount}>
             {hasBridge && <OfficeCanvas onViewChange={onViewChange} />}
@@ -218,6 +278,23 @@ export default function App() {
                       <h1>SYNCING OFFICE<span className="boot-dots" /></h1>
                       <p>Loading agents, models and sessions.</p>
                       <div className="boot-bar"><div /></div>
+                    </>
+                  ) : status === 'idle' ? (
+                    <>
+                      <h1>NO PROJECT OPEN</h1>
+                      <p style={{ marginBottom: 14 }}>
+                        Open a folder to start its local OpenCode server. Background projects keep
+                        running while you switch between them.
+                      </p>
+                      <button
+                        type="button"
+                        className="btn btn-amber"
+                        data-testid="boot-open-project"
+                        onClick={() => void openProjectFromPicker()}
+                        aria-label="Open a project folder"
+                      >
+                        Open project
+                      </button>
                     </>
                   ) : status === 'starting' || !status ? (
                     <>
