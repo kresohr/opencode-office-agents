@@ -20,9 +20,10 @@ Dependencies are already installed. Do **not** run `npm install` unless a new de
 
 ## Testing rules
 
-- Do **not** run the full `npm run test:e2e` suite as part of routine work. It is slow, and each
-  Playwright test launches a real, visible Electron window whose `ready-to-show -> show()` steals
-  macOS focus and slides the user between Spaces.
+- **Always run e2e headless; never in Playwright UI mode.** Never use `playwright test --ui`
+  or `npm run test:e2e:ui`. The harness sets `OFFICE_E2E_HEADLESS=1`, so the Electron window
+  stays hidden instead of stealing macOS focus or sliding the user between Spaces.
+- Do **not** run the full `npm run test:e2e` suite as part of routine work — it is slow.
 - Only run e2e when the user explicitly asks. When asked, run **only the spec(s) related to the
   change** (e.g. `npx playwright test tests/e2e/specs/foo.spec.ts`), never the whole suite.
 - Prefer `npm run typecheck` and `npm run test:unit` for routine verification — both are fast and
@@ -92,11 +93,19 @@ scripts/               sprite/asset preprocessing + smoke tooling
 
 ## OpenCode bridge facts
 
-- `opencode serve --port <port>` is spawned by the main process with `cwd` = workspace.
-- Auth: Basic auth from `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD`; if no password is supplied the main process generates a per-launch secret and injects it into the managed server.
-- SSE stream: `GET /event`; renderer receives forwarded `{ type, properties }` envelopes.
+- **One managed `opencode serve` per open project.** Each open project has its own child process,
+  free port and SSE stream; switching the active project does not stop another project's server,
+  so in-flight tasks keep running in the background. The main process owns the project registry.
+- Auth: Basic auth from `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD`; if no password is supplied the main process generates a per-launch secret and injects it into every managed server.
+- SSE stream: `GET /event` per project. The main process forwards each envelope tagged with
+  `workspace`, so the renderer can route events from background projects.
 - `GET /config/providers` → models grouped by provider (`opencode-go`, `opencode`, others).
-- Workspace recents are persisted by the main process in `state.json` (`recents`, max 5). `OFFICE_STATE_DIR` overrides the state directory (used by the E2E harness).
+- Bridge calls accept an optional trailing `workspace` (requests, config/file IO). When omitted they
+  target the active project. Project lifecycle IPC: `open-project`, `activate-project`,
+  `close-project` (`set-workspace` remains an alias for `open-project`).
+- Open projects and the active project are persisted by the main process in `state.json`
+  (`recents`, `projects`, `workspace`; max 5 open). `OFFICE_STATE_DIR` overrides the state directory
+  (used by the E2E harness).
 
 ## Open source / licensing
 
