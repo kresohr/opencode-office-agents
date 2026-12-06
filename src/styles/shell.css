@@ -3404,112 +3404,40 @@ textarea {
 }
 
 .os-shell .session-history-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
+  display: block;
   width: 100%;
-  padding: 7px 8px;
+  padding: 7px 9px;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   color: var(--os-text-dim);
   font-family: var(--os-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
   text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
+/* Hover/active only change colour, never geometry. */
 .os-shell .session-history-item:hover,
 .os-shell .session-history-item.is-hover {
   background: var(--os-raised);
-  border-color: var(--os-line);
   color: var(--os-text);
 }
 
 .os-shell .session-history-item.is-active {
   background: var(--os-amber-soft);
-  border-color: var(--os-amber-line);
-}
-
-.os-shell .session-history-dot {
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  margin-top: 6px;
-  border-radius: 50%;
-  background: var(--os-faint);
-  box-shadow: none;
-}
-
-.os-shell .session-history-item.is-active .session-history-dot {
-  background: var(--os-amber);
-  box-shadow: none;
-}
-
-.os-shell .session-history-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.os-shell .session-history-row1 {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-
-.os-shell .session-history-name {
-  font-size: 11px;
-  font-weight: 560;
-  color: var(--os-text);
-}
-
-.os-shell .session-history-row2 {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  font-size: 9px;
-  color: var(--os-faint);
-}
-
-.os-shell .session-history-agent {
-  flex: 0 1 auto;
-  font-family: var(--os-sans);
-  font-size: 8.5px;
-  letter-spacing: 0.02em;
-  text-transform: none;
   color: var(--os-amber);
 }
 
-.os-shell .session-history-meta {
-  margin-left: auto;
-  white-space: nowrap;
-}
-
-.os-shell .session-history-sub,
-.os-shell .session-history-current {
-  font-family: var(--os-sans);
-  font-size: 8px;
-  letter-spacing: 0.03em;
-  padding: 1px 4px;
-  border-radius: 3px;
-  border: 1px solid var(--os-line);
-  text-transform: uppercase;
-}
-
-.os-shell .session-history-sub {
-  background: var(--os-raised);
-  color: var(--os-muted);
-}
-
-.os-shell .session-history-current {
-  margin-left: auto;
-  background: var(--os-green-soft);
-  color: var(--os-green);
-  border-color: rgba(95, 211, 154, 0.24);
+.os-shell .session-history-name {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .os-shell .session-history-empty {

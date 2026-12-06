@@ -165,10 +165,50 @@ describe('SessionHistory', () => {
     expect(useStore.getState().selectedSession).toBe('ses_root');
   });
 
-  it('marks the selected session as ACTIVE', async () => {
+  it('renders each row as a plain text label without badges or new-tab buttons', async () => {
+    await openPanel();
+    const panel = screen.getByTestId('session-history-panel');
+
+    expect(within(panel).queryByText('SUB')).not.toBeInTheDocument();
+    expect(within(panel).queryByText('ACTIVE')).not.toBeInTheDocument();
+    expect(within(panel).queryByText('NEW TAB')).not.toBeInTheDocument();
+    expect(within(panel).queryByTestId('session-open-in-tab')).not.toBeInTheDocument();
+
+    const items = within(panel).getAllByTestId('session-history-item');
+    for (const item of items) {
+      expect(item.className).toContain('session-history-item');
+      expect(item.querySelector('.session-history-dot')).toBeNull();
+      expect(item.querySelector('.session-history-row2')).toBeNull();
+    }
+    // Full titles are rendered as text, not tucked behind a tooltip.
+    expect(within(panel).getByText('Alpha Designer')).toBeVisible();
+  });
+
+  it('falls back to the agent label when a session has no title', async () => {
+    const untitled = session('ses_untitled', {
+      title: '',
+      agent: 'designer',
+      time: { created: 50, updated: 60 },
+    });
+    const withUntitled = [...fixtures, untitled];
+    vi.mocked(office.listSessions).mockResolvedValue(withUntitled as never);
+    useStore.setState({ sessions: withUntitled });
+    await openPanel();
+    const panel = screen.getByTestId('session-history-panel');
+    expect(within(panel).getByText('Designer')).toBeInTheDocument();
+  });
+
+  it('marks the selected session row as active', async () => {
     useStore.setState({ selectedSession: 'ses_root' });
     await openPanel();
-    expect(screen.getByText('ACTIVE')).toBeInTheDocument();
+
+    const item = screen
+      .getAllByTestId('session-history-item')
+      .find((el) => el.getAttribute('data-session-id') === 'ses_root');
+
+    expect(item).toBeDefined();
+    expect(item).toHaveAttribute('aria-selected', 'true');
+    expect(item?.className).toContain('is-active');
   });
 
   it('refreshes on demand', async () => {
