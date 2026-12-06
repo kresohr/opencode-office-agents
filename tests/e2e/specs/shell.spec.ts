@@ -129,13 +129,13 @@ test.describe('icon rail', () => {
     await expect(list.getByText('README.md')).toBeVisible();
 
     await page.getByTestId('files-search').fill('notes');
-    const notesResult = list.getByRole('button', {
-      name: 'Insert @notes.txt into the composer',
-    });
+    const notesResult = list.getByRole('button', { name: 'Open actions for notes.txt' });
     await expect(notesResult).toBeVisible();
 
     const before = await mockState(page);
     await notesResult.click();
+    await expect(page.getByTestId('file-menu')).toBeVisible();
+    await page.getByRole('menuitem', { name: 'Insert @ into chat' }).click();
     await expect(page.getByTestId('console-input')).toHaveValue('@notes.txt');
     expect((await mockState(page)).prompts.length).toBe(before.prompts.length);
 

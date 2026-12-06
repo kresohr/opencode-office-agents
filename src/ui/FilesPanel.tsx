@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../state/store';
 import {
   listWorkspaceFiles,
@@ -10,6 +10,14 @@ import { Icon } from './Icon';
 
 interface Props {
   onClose: () => void;
+  /** Opens the in-app editor for a workspace-relative file path. */
+  onEditFile: (path: string) => void;
+}
+
+interface FileMenuState {
+  path: string;
+  top: number;
+  left: number;
 }
 
 function basename(value: string): string {
@@ -29,7 +37,7 @@ function parentPath(path: string): string {
   return index > 0 ? `${clean.slice(0, index)}/` : '';
 }
 
-export function FilesPanel({ onClose }: Props) {
+export function FilesPanel({ onClose, onEditFile }: Props) {
   const office = useStore((s) => s.office);
   const pushToast = useStore((s) => s.pushToast);
   const workspace = office?.workspace ?? '';
@@ -47,6 +55,10 @@ export function FilesPanel({ onClose }: Props) {
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [menu, setMenu] = useState<FileMenuState | null>(null);
+  const [menuIndex, setMenuIndex] = useState(0);
   const searchActive = debouncedQuery.length > 0;
   const segments = currentPath.split('/').filter(Boolean);
 
@@ -168,6 +180,99 @@ export function FilesPanel({ onClose }: Props) {
   };
 
   const refresh = () => setRefreshTick((tick) => tick + 1);
+
+  const closeFileMenu = useCallback((restoreFocus = true) => {
+    setMenu(null);
+    setMenuIndex(0);
+    if (restoreFocus) menuTriggerRef.current?.focus();
+  }, []);
+
+  const openFileMenu = (path: string, trigger: HTMLButtonElement) => {
+    const rect = trigger.getBoundingClientRect();
+    const width = 212;
+    const left = Math.max(8, Math.min(rect.left, Math.max(8, window.innerWidth - width - 8)));
+    const top = Math.max(8, Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 108)));
+    menuTriggerRef.current = trigger;
+    setMenuIndex(0);
+    setMenu({ path, top, left });
+  };
+
+  const editFromMenu = () => {
+    if (!menu) return;
+    const target = menu.path;
+    setMenu(null);
+    setMenuIndex(0);
+    onEditFile(target);
+  };
+
+  const insertFromMenu = () => {
+    if (!menu) return;
+    const target = menu.path;
+    closeFileMenu();
+    insertComposerText(`@${target}`);
+  };
+
+  // Close the choice menu whenever the listing underneath changes.
+  useEffect(() => {
+    setMenu(null);
+    setMenuIndex(0);
+  }, [workspace, currentPath, debouncedQuery, serverActive]);
+
+  // Arrow keys move through the two actions; Escape closes and restores focus.
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeFileMenu();
+        return;
+      }
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setMenuIndex((index) => (index + 1) % 2);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setMenuIndex((index) => (index - 1 + 2) % 2);
+        return;
+      }
+      if (event.key === 'Home') {
+        event.preventDefault();
+        setMenuIndex(0);
+        return;
+      }
+      if (event.key === 'End') {
+        event.preventDefault();
+        setMenuIndex(1);
+        return;
+      }
+      if (event.key === 'Tab') {
+        closeFileMenu();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [menu, closeFileMenu]);
+
+  // Clicking anywhere outside the menu dismisses it.
+  useEffect(() => {
+    if (!menu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (menuRef.current?.contains(event.target as Node)) return;
+      closeFileMenu(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [menu, closeFileMenu]);
+
+  // Keep actual focus on the highlighted action for screen readers and Enter/Space.
+  useEffect(() => {
+    if (!menu || !menuRef.current) return;
+    const items = menuRef.current.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+    items[menuIndex]?.focus();
+  }, [menu, menuIndex]);
 
   return (
     <section className="os-files" aria-label="Workspace files" data-testid="files-panel">
@@ -332,7 +437,7 @@ export function FilesPanel({ onClose }: Props) {
             const directoryRow = entry.type === 'directory';
             const rowLabel = directoryRow
               ? `Open folder ${entry.name}`
-              : `Insert @${entry.path} into the composer`;
+              : `Open actions for ${entry.name}`;
             return (
               <div
                 className={`os-file-row${entry.ignored ? ' is-ignored' : ''}`}
@@ -345,9 +450,11 @@ export function FilesPanel({ onClose }: Props) {
                   data-testid="files-row"
                   aria-label={rowLabel}
                   title={entry.path}
-                  onClick={() => {
+                  aria-haspopup={directoryRow ? undefined : 'menu'}
+                  aria-expanded={directoryRow ? undefined : menu?.path === entry.path}
+                  onClick={(event) => {
                     if (directoryRow) navigate(entry.path);
-                    else insertComposerText(`@${entry.path}`);
+                    else openFileMenu(entry.path, event.currentTarget);
                   }}
                 >
                   <span className={`os-file-icon${directoryRow ? ' is-folder' : ''}`} aria-hidden="true">
@@ -377,6 +484,45 @@ export function FilesPanel({ onClose }: Props) {
           })
         )}
       </div>
+
+      {menu && (
+        <div
+          ref={menuRef}
+          className="os-file-menu"
+          role="menu"
+          aria-label={`Actions for ${basename(menu.path)}`}
+          data-testid="file-menu"
+          style={{ top: menu.top, left: menu.left }}
+        >
+          <div className="os-file-menu-head" title={menu.path}>
+            {basename(menu.path)}
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            data-testid="file-menu-edit"
+            className={`os-file-menu-item${menuIndex === 0 ? ' is-active' : ''}`}
+            onClick={editFromMenu}
+            onMouseEnter={() => setMenuIndex(0)}
+          >
+            <Icon name="pencil" size={13} />
+            <span>Edit file</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            data-testid="file-menu-insert"
+            className={`os-file-menu-item${menuIndex === 1 ? ' is-active' : ''}`}
+            onClick={insertFromMenu}
+            onMouseEnter={() => setMenuIndex(1)}
+          >
+            <Icon name="at-sign" size={13} />
+            <span>Insert @ into chat</span>
+          </button>
+        </div>
+      )}
     </section>
   );
 }
