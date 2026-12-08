@@ -75,7 +75,7 @@ Office OS auto-detects **OpenCode 1.x** (tested with 1.18.27–1.19.x) and **Ope
 **macOS / Linux**
 
 ```bash
-npm i -g opencode-ai@1.19.6     # v1 CLI for Office OS 1.0.1
+npm i -g opencode-ai@1.19.6     # v1 CLI (or install OpenCode 2.x below)
 # or, if your Homebrew formula still serves v1:
 brew install opencode
 ```
@@ -87,7 +87,7 @@ npm i -g opencode-ai@1.19.6
 # ensure %APPDATA%\npm is on PATH, then reopen the terminal
 ```
 
-**OpenCode 2.x** (`2.4.6+`) is a different package and API (`@opencode/cli`, `/api/*`). This build auto-detects and supports it; the older 1.0.1 release was v1-only.
+**OpenCode 2.x** (`2.4.6+`) is a different package and API (`@opencode/cli`, `/api/*`). v1.0.2 auto-detects and supports it; the older 1.0.1 release was v1-only.
 
 ```bash
 npm i -g @opencode/cli@latest          # OpenCode 2.x
@@ -98,7 +98,7 @@ npm i -g @opencode/cli@latest          # OpenCode 2.x
 | Office OS | OpenCode CLI |
 | --- | --- |
 | 1.0.1 | 1.x |
-| this build | 1.x and 2.4.6+ (auto-detected) |
+| 1.0.2 | 1.x and 2.4.6+ (auto-detected) |
 
 Verify the CLI the app will use:
 
@@ -129,10 +129,10 @@ Choose a folder from the top bar. The app spawns a local `opencode serve` in tha
 
 ### 5. Troubleshooting
 
-- `opencode --version` must match the supported major (`1.x` for Office OS 1.0.1).
+- `opencode --version` must match a supported major (`1.x`, or `2.4.6+` on Office OS 1.0.2).
 - Run the server manually: `opencode serve --hostname 127.0.0.1 --port 4096 --print-logs`.
 - If you see “server did not become ready”, check the app's server log for the CLI error and verify the CLI path.
-- The older 1.0.1 release supports v1 only; this build supports v1 and v2.4.6+. If v2 is detected but the UI cannot load, check the server log and your CLI version.
+- The older 1.0.1 release supports v1 only; v1.0.2 supports v1 and v2.4.6+. If v2 is detected but the UI cannot load, check the server log and your CLI version.
 
 ## Install
 

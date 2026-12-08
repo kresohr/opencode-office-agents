@@ -1,7 +1,7 @@
 {
   "name": "opencode-office-os",
   "productName": "OpenCode Office OS",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Retro single-room robot office UI for OpenCode agents (Electron + React).",
   "private": true,
   "type": "module",
