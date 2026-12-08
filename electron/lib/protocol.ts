@@ -13,6 +13,7 @@ import type {
   MessagePart,
   OpencodeSession,
   ProvidersResponse,
+  SkillInfo,
 } from '../../src/shared/types';
 
 type Rec = Record<string, unknown>;
@@ -115,6 +116,25 @@ export function mapV2Agents(data: unknown): AgentInfo[] {
         : undefined,
     };
   });
+}
+
+/* -------------------------------- skills --------------------------------- */
+
+export function mapV2Skills(data: unknown): SkillInfo[] {
+  if (!Array.isArray(data)) return [];
+  const skills: SkillInfo[] = [];
+  for (const row of data) {
+    if (!isRecord(row)) continue;
+    const name = text(row.name);
+    if (!name) continue;
+    const skill: SkillInfo = { name };
+    const description = text(row.description);
+    if (description) skill.description = description;
+    const location = text(row.location);
+    if (location) skill.location = location;
+    skills.push(skill);
+  }
+  return skills;
 }
 
 /* ------------------------------- providers ------------------------------- */

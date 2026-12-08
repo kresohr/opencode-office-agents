@@ -11,6 +11,7 @@ import {
   mapV2Providers,
   mapV2Session,
   mapV2Sessions,
+  mapV2Skills,
 } from '../../electron/lib/protocol';
 
 const session = {
@@ -88,6 +89,53 @@ describe('v2 agents / providers / files', () => {
     expect(mapV2FsPaths([{ path: 'src/app.ts', type: 'file' }, { path: 'src/', type: 'directory' }])).toEqual([
       'src/app.ts',
     ]);
+  });
+});
+
+describe('v2 skills', () => {
+  it('maps valid skill rows and strips content', () => {
+    const skills = mapV2Skills([
+      {
+        name: 'commit',
+        description: 'Create a commit',
+        location: '/skills/commit/SKILL.md',
+        content: '# Commit\nDo the thing.',
+      },
+    ]);
+    expect(skills).toEqual([
+      {
+        name: 'commit',
+        description: 'Create a commit',
+        location: '/skills/commit/SKILL.md',
+      },
+    ]);
+    expect(skills[0]).not.toHaveProperty('content');
+  });
+
+  it('keeps optional fields only when they are non-empty strings', () => {
+    const skills = mapV2Skills([
+      { name: 'bare', description: '', location: '' },
+      { name: 'partial', description: 'Has a description', location: '' },
+    ]);
+    expect(skills).toEqual([
+      { name: 'bare' },
+      { name: 'partial', description: 'Has a description' },
+    ]);
+  });
+
+  it('filters malformed rows and non-array input', () => {
+    expect(mapV2Skills(undefined)).toEqual([]);
+    expect(mapV2Skills({ data: [] })).toEqual([]);
+    expect(
+      mapV2Skills([
+        null,
+        'nope',
+        42,
+        { description: 'missing name' },
+        { name: '' },
+        { name: 'valid', content: 'ignored' },
+      ]),
+    ).toEqual([{ name: 'valid' }]);
   });
 });
 

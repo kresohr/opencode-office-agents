@@ -6,6 +6,7 @@ import {
   getState,
   listMessages,
   listSessions,
+  listSkills,
   onEvent,
   onState,
   readConfig,
@@ -133,5 +134,67 @@ describe('renderer bridge helpers', () => {
     expect(b.writeConfig).toHaveBeenCalledWith('slim', { a: 1 });
     await setWorkspace('/next');
     expect(b.setWorkspace).toHaveBeenCalledWith('/next');
+  });
+
+  it('listSkills merges /skill and /api/skill, dedupes, and sorts', async () => {
+    const b = bridge({
+      request: vi.fn((_m: string, path: string) => {
+        if (path === '/skill') {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: [
+              { name: 'zeta', description: 'Z skill' },
+              { name: 'shared', location: '/skills/shared/SKILL.md' },
+              { name: '   ' },
+            ],
+          });
+        }
+        if (path === '/api/skill') {
+          // Real v1/v2 shape: wrapped in { location, data }.
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              location: { directory: '/w' },
+              data: [
+                { name: 'alpha', description: 'A skill' },
+                { name: 'shared', description: 'Merged description' },
+                { name: 'satelitski-video-creator', description: 'Starlink video skill' },
+                null,
+              ],
+            },
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404, data: null });
+      }) as OfficeBridge['request'],
+    });
+    (window as unknown as { office: OfficeBridge }).office = b;
+
+    const skills = await listSkills('/w');
+
+    expect(b.request).toHaveBeenCalledWith('GET', '/skill', undefined, '/w');
+    expect(b.request).toHaveBeenCalledWith('GET', '/api/skill', undefined, '/w');
+    expect(skills.map((skill) => skill.name)).toEqual([
+      'alpha',
+      'satelitski-video-creator',
+      'shared',
+      'zeta',
+    ]);
+    expect(skills.find((skill) => skill.name === 'shared')).toEqual({
+      name: 'shared',
+      description: 'Merged description',
+      location: '/skills/shared/SKILL.md',
+    });
+  });
+
+  it('listSkills tolerates both endpoints failing', async () => {
+    const b = bridge({
+      request: vi.fn(() =>
+        Promise.resolve({ ok: false, status: 404, data: null }),
+      ) as OfficeBridge['request'],
+    });
+    (window as unknown as { office: OfficeBridge }).office = b;
+    await expect(listSkills()).resolves.toEqual([]);
   });
 });

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Notification, session, shell } from 'electron';
 import type { Event as ElectronEvent, IpcMainInvokeEvent, OpenDialogOptions, WebContents, WebFrameMain } from 'electron';
 import { execFileSync, type ChildProcess } from 'node:child_process';
 import spawn from 'cross-spawn';
@@ -15,14 +15,23 @@ import type {
   ConfigKind,
   ConfigWriteResult,
   EventEnvelope,
+  GitBranches,
+  GitBranchActionResult,
   HttpMethod,
+  NotificationSettings,
+  NotificationStatus,
   OfficeState,
+  OrchestrationStatusReport,
+  PrerequisitesReport,
   ServerStatus,
+  TaskNotification,
 } from '../src/shared/types';
 import { buildBasicAuthHeader, withAuth } from './lib/auth';
 import { getUsage } from './lib/usage';
 import { extractSseFrames, parseSseFrame } from './lib/sse';
 import { configPath as resolveConfigPath, readConfigFile, writeConfigFile } from './lib/config';
+import { checkoutGitBranch, createGitBranch, listGitBranches, readGitBranch } from './lib/git';
+import { detectOrchestrationStatus, detectPrerequisites } from './lib/prerequisites';
 import { readWorkspaceFile, writeWorkspaceFile } from './lib/workspace-file';
 import { findFreePort, sleep } from './lib/port';
 import {
@@ -37,6 +46,7 @@ import {
   mapV2Providers,
   mapV2SessionResponse,
   mapV2Sessions,
+  mapV2Skills,
   type V2EventState,
 } from './lib/protocol';
 import {
@@ -185,11 +195,41 @@ const approvedWorkspaces = new Set<string>();
 let quitting = false;
 let handlersRegistered = false;
 
+let prerequisitesAcknowledged = false;
+let lastPrerequisitesReport: PrerequisitesReport | null = null;
+
+let notificationsEnabled = true;
+let notificationsSound = true;
+/** Keep live Notification instances reachable until they close. */
+const liveNotifications = new Set<Notification>();
+let lastNotificationStatus: NotificationStatus = {
+  supported: Notification.isSupported(),
+  status: Notification.isSupported() ? 'unknown' : 'unsupported',
+};
+
+/** Hosts allowed for openExternal; anything else is rejected. */
+const OPEN_EXTERNAL_HOSTS = new Set([
+  'opencode.ai',
+  'docs.npmjs.com',
+  'nodejs.org',
+  'github.com',
+  'www.npmjs.com',
+  'npmjs.com',
+]);
+
 /** Ring-ish buffer of recent child output (diagnostics only). */
 const logBuffer: string[] = [];
 let logChars = 0;
 
 /* ------------------------------- helpers ------------------------------- */
+
+/** Turn Apple's UNErrorDomain permission error into actionable copy. */
+function friendlyNotificationError(error: string): string {
+  if (/UNErrorDomain|NotificationsNotAllowed|notifications? (?:are )?not allowed/i.test(error)) {
+    return 'macOS has notifications disabled for this app. Allow it in System Settings → Notifications, then check again.';
+  }
+  return error;
+}
 
 function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -302,6 +342,8 @@ function currentState(): OfficeState {
     port: active?.serverPort ?? null,
     version: active?.version,
     error: active?.lastError,
+    notifications: { enabled: notificationsEnabled, sound: notificationsSound },
+    platform: process.platform,
   };
 }
 
@@ -352,7 +394,7 @@ async function persistWorkspace(): Promise<void> {
     for (const persisted of persistedRuntimes.values()) {
       if (!seen.has(persisted.workspace)) runtimes.push(persisted);
     }
-    await fs.writeFile(stateFile(), JSON.stringify({ workspace: activeWorkspace, recents: recentWorkspaces, projects: openWorkspaces, serverPassword: authPassword, runtimes }, null, 2), 'utf8');
+    await fs.writeFile(stateFile(), JSON.stringify({ workspace: activeWorkspace, recents: recentWorkspaces, projects: openWorkspaces, serverPassword: authPassword, runtimes, prerequisitesAcknowledged, notificationsEnabled, notificationsSound }, null, 2), 'utf8');
     await fs.chmod(stateFile(), 0o600).catch(() => {});
   } catch (err) {
     appendLog(`[office] failed to persist workspace: ${errorMessage(err)}
@@ -365,8 +407,11 @@ async function resolveInitialWorkspace(): Promise<void> {
   let savedProjects: string[] = [];
   try {
     const raw = await fs.readFile(stateFile(), 'utf8');
-    const parsed = JSON.parse(raw) as { workspace?: unknown; recents?: unknown; projects?: unknown; serverPassword?: unknown; runtimes?: unknown };
+    const parsed = JSON.parse(raw) as { workspace?: unknown; recents?: unknown; projects?: unknown; serverPassword?: unknown; runtimes?: unknown; prerequisitesAcknowledged?: unknown; notificationsEnabled?: unknown; notificationsSound?: unknown };
     if (!envPassword && typeof parsed.serverPassword === 'string' && parsed.serverPassword.length > 0) configureAuth(parsed.serverPassword);
+    if (parsed.prerequisitesAcknowledged === true) prerequisitesAcknowledged = true;
+    if (typeof parsed.notificationsEnabled === 'boolean') notificationsEnabled = parsed.notificationsEnabled;
+    if (typeof parsed.notificationsSound === 'boolean') notificationsSound = parsed.notificationsSound;
     if (Array.isArray(parsed.runtimes)) {
       for (const entry of parsed.runtimes) {
         if (!entry || typeof entry !== 'object') continue;
@@ -858,6 +903,123 @@ async function resolveProjectDir(workspace?: string): Promise<string | null> {
   return dir;
 }
 
+/* ----------------------------- prerequisites ---------------------------- */
+
+async function checkPrerequisites(): Promise<PrerequisitesReport> {
+  // E2E harness: never let the startup checklist block the mocked app.
+  if (process.env.OFFICE_SKIP_PREREQUISITES === '1') {
+    lastPrerequisitesReport = {
+      checkedAt: Date.now(),
+      items: [],
+      allRequiredInstalled: true,
+      acknowledged: true,
+    };
+    return lastPrerequisitesReport;
+  }
+  const items = await detectPrerequisites({
+    home: os.homedir(),
+    workspace: activeWorkspace || undefined,
+    env: process.env,
+    platform: process.platform,
+  });
+  const report: PrerequisitesReport = {
+    checkedAt: Date.now(),
+    items,
+    allRequiredInstalled: items.filter((item) => item.required).every((item) => item.installed),
+    acknowledged: prerequisitesAcknowledged,
+  };
+  lastPrerequisitesReport = report;
+  return report;
+}
+
+async function acknowledgePrerequisites(): Promise<PrerequisitesReport> {
+  prerequisitesAcknowledged = true;
+  await persistWorkspace().catch(() => {});
+  if (lastPrerequisitesReport) {
+    lastPrerequisitesReport = { ...lastPrerequisitesReport, acknowledged: true };
+    return lastPrerequisitesReport;
+  }
+  return checkPrerequisites();
+}
+
+function checkOrchestrationStatus(): Promise<OrchestrationStatusReport> {
+  return detectOrchestrationStatus({
+    home: os.homedir(),
+    workspace: activeWorkspace || undefined,
+    platform: process.platform,
+  });
+}
+
+/**
+ * Short, cross-platform probe of whether the OS will actually show
+ * notifications. Shows a silent notification and waits for `show`/`failed`,
+ * resolving `unknown` on timeout. Always resolves exactly once.
+ */
+function probeNotificationPermission(): Promise<NotificationStatus> {
+  const supported = Notification.isSupported();
+  if (!supported) {
+    return Promise.resolve({
+      supported: false,
+      status: 'unsupported',
+      checkedAt: Date.now(),
+      error: 'Notifications are not supported on this OS',
+    });
+  }
+  if (process.env.OFFICE_E2E_HEADLESS === '1' || process.env.OFFICE_SKIP_NOTIFICATIONS === '1') {
+    return Promise.resolve({ supported: true, status: 'unknown', checkedAt: Date.now() });
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let notification: Notification | null = null;
+
+    const finish = (result: NotificationStatus): void => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      const final: NotificationStatus = { ...result, checkedAt: Date.now() };
+      lastNotificationStatus = final;
+      if (notification) {
+        liveNotifications.delete(notification);
+        try {
+          notification.close();
+        } catch {
+          /* already gone */
+        }
+      }
+      resolve(final);
+    };
+
+    timer = setTimeout(() => {
+      finish({ supported: true, status: 'unknown', error: 'Notification permission check timed out' });
+    }, 2500);
+
+    try {
+      notification = new Notification({
+        title: 'OpenCode Office',
+        body: 'Checking notification permission…',
+        silent: true,
+      });
+      liveNotifications.add(notification);
+      notification.once('close', () => {
+        if (notification) liveNotifications.delete(notification);
+      });
+      notification.once('show', () => finish({ supported: true, status: 'granted' }));
+      notification.once('failed', (_event, error) => {
+        finish({
+          supported: true,
+          status: 'denied',
+          error: friendlyNotificationError(typeof error === 'string' && error ? error : 'Notification failed'),
+        });
+      });
+      notification.show();
+    } catch (err) {
+      finish({ supported: true, status: 'denied', error: errorMessage(err) });
+    }
+  });
+}
+
 /* -------------------------------- config -------------------------------- */
 
 function configPath(kind: ConfigKind, workspace: string): string {
@@ -1070,6 +1232,11 @@ async function handleV2Request(
     if (!res.ok) return res;
     return { ...res, data: mapV2Agents(v2Data(res)) };
   }
+  if (method === 'GET' && (path === '/skill' || path === '/api/skill')) {
+    const res = await v2Fetch(target, 'GET', '/api/skill');
+    if (!res.ok) return res;
+    return { ...res, data: mapV2Skills(v2Data(res)) };
+  }
   if (method === 'GET' && path === '/config/providers') {
     const [providers, models] = await Promise.all([
       v2Fetch(target, 'GET', '/api/provider'),
@@ -1105,6 +1272,168 @@ function registerIpc(): void {
   ipcMain.handle('office:get-state', (event) => {
     assertTrustedSender(event);
     return currentState();
+  });
+
+  ipcMain.handle('office:git-branch', async (event, workspace?: string): Promise<string | null> => {
+    assertTrustedSender(event);
+    const dir = await resolveProjectDir(workspace);
+    return dir ? readGitBranch(dir) : null;
+  });
+
+  ipcMain.handle('office:list-git-branches', async (event, workspace?: string): Promise<GitBranches> => {
+    assertTrustedSender(event);
+    const dir = await resolveProjectDir(workspace);
+    if (!dir) return { current: null, branches: [] };
+    return listGitBranches(dir);
+  });
+
+  ipcMain.handle(
+    'office:checkout-git-branch',
+    async (event, name: unknown, workspace?: string): Promise<GitBranchActionResult> => {
+      assertTrustedSender(event);
+      const dir = await resolveProjectDir(workspace);
+      if (!dir) return { ok: false, error: 'No open project' };
+      if (typeof name !== 'string') return { ok: false, error: 'Invalid branch name' };
+      return checkoutGitBranch(dir, name);
+    },
+  );
+
+  ipcMain.handle(
+    'office:create-git-branch',
+    async (event, name: unknown, workspace?: string): Promise<GitBranchActionResult> => {
+      assertTrustedSender(event);
+      const dir = await resolveProjectDir(workspace);
+      if (!dir) return { ok: false, error: 'No open project' };
+      if (typeof name !== 'string') return { ok: false, error: 'Invalid branch name' };
+      return createGitBranch(dir, name);
+    },
+  );
+
+  ipcMain.handle('office:check-prerequisites', (event): Promise<PrerequisitesReport> => {
+    assertTrustedSender(event);
+    return checkPrerequisites();
+  });
+
+  ipcMain.handle('office:acknowledge-prerequisites', (event): Promise<PrerequisitesReport> => {
+    assertTrustedSender(event);
+    return acknowledgePrerequisites();
+  });
+
+  ipcMain.handle('office:check-orchestration-status', (event): Promise<OrchestrationStatusReport> => {
+    assertTrustedSender(event);
+    return checkOrchestrationStatus();
+  });
+
+  ipcMain.handle('office:open-external', async (event, url: unknown): Promise<boolean> => {
+    assertTrustedSender(event);
+    if (typeof url !== 'string') return false;
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(url);
+    } catch {
+      return false;
+    }
+    if (parsedUrl.protocol !== 'https:') return false;
+    if (!OPEN_EXTERNAL_HOSTS.has(parsedUrl.hostname)) return false;
+    try {
+      await shell.openExternal(parsedUrl.toString());
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle('office:get-notification-status', (event): NotificationStatus => {
+    assertTrustedSender(event);
+    return lastNotificationStatus;
+  });
+
+  ipcMain.handle('office:check-notification-permission', (event): Promise<NotificationStatus> => {
+    assertTrustedSender(event);
+    return probeNotificationPermission();
+  });
+
+  ipcMain.handle('office:set-notification-settings', (event, settings: unknown): OfficeState => {
+    assertTrustedSender(event);
+    const parsed = isRecord(settings) ? (settings as Partial<NotificationSettings>) : null;
+    if (!parsed || typeof parsed.enabled !== 'boolean' || typeof parsed.sound !== 'boolean') {
+      return currentState();
+    }
+    notificationsEnabled = parsed.enabled;
+    notificationsSound = parsed.sound;
+    void persistWorkspace().catch(() => {});
+    broadcastState();
+    return currentState();
+  });
+
+  ipcMain.handle('office:show-notification', (event, payload: unknown): boolean => {
+    assertTrustedSender(event);
+    if (!notificationsEnabled) return false;
+    if (process.env.OFFICE_E2E_HEADLESS === '1' || process.env.OFFICE_SKIP_NOTIFICATIONS === '1') return false;
+    if (!Notification.isSupported()) return false;
+    if (!isRecord(payload)) return false;
+
+    const title = typeof payload.title === 'string' ? payload.title.trim().slice(0, 200) : '';
+    const body = typeof payload.body === 'string' ? payload.body.trim().slice(0, 500) : '';
+    const workspace = typeof payload.workspace === 'string' ? payload.workspace.trim() : '';
+    if (!title || !body || !workspace) return false;
+    const sessionID =
+      typeof payload.sessionID === 'string' && payload.sessionID.length > 0 ? payload.sessionID : undefined;
+
+    const task: TaskNotification = sessionID
+      ? { title, body, workspace, sessionID }
+      : { title, body, workspace };
+
+    const notification = new Notification({ title: task.title, body: task.body, silent: !notificationsSound });
+    liveNotifications.add(notification);
+    notification.on('close', () => liveNotifications.delete(notification));
+    notification.once('show', () => {
+      lastNotificationStatus = { supported: true, status: 'granted', checkedAt: Date.now() };
+    });
+    notification.once('failed', (_event, error) => {
+      lastNotificationStatus = {
+        supported: true,
+        status: 'denied',
+        checkedAt: Date.now(),
+        error: friendlyNotificationError(typeof error === 'string' && error ? error : 'Notification failed'),
+      };
+    });
+    notification.on('click', () => {
+      const win = mainWindow;
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore();
+        if (!win.isVisible()) win.show();
+        win.focus();
+      }
+      broadcast(
+        'office:notification-click',
+        task.sessionID ? { workspace: task.workspace, sessionID: task.sessionID } : { workspace: task.workspace },
+      );
+    });
+    notification.show();
+    return true;
+  });
+
+  ipcMain.handle('office:open-notification-settings', async (event): Promise<boolean> => {
+    assertTrustedSender(event);
+    const targets =
+      process.platform === 'darwin'
+        ? [
+            'x-apple.systempreferences:com.apple.Notifications-Settings.extension',
+            'x-apple.systempreferences:com.apple.preference.notifications',
+          ]
+        : process.platform === 'win32'
+          ? ['ms-settings:notifications']
+          : [];
+    for (const target of targets) {
+      try {
+        await shell.openExternal(target);
+        return true;
+      } catch {
+        /* try the next settings URL */
+      }
+    }
+    return false;
   });
 
   ipcMain.handle('office:get-usage', (event, provider: unknown) => {
@@ -1441,6 +1770,7 @@ app.on('activate', () => {
 });
 
 app.whenReady().then(async () => {
+  if (process.platform === 'win32') app.setAppUserModelId('ai.opencode.office');
   configureSessionSecurity();
   await resolveInitialWorkspace();
   registerIpc();

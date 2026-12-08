@@ -5,9 +5,16 @@ import type {
   ConfigKind,
   ConfigWriteResult,
   EventEnvelope,
+  GitBranches,
+  GitBranchActionResult,
   HttpMethod,
+  NotificationSettings,
+  NotificationStatus,
   OfficeBridge,
   OfficeState,
+  OrchestrationStatusReport,
+  PrerequisitesReport,
+  TaskNotification,
   UsageProvider,
   WorkspaceFileContent,
   WorkspaceFileSaveResult,
@@ -20,6 +27,55 @@ import type {
  */
 const api: OfficeBridge = {
   getState: (): Promise<OfficeState> => ipcRenderer.invoke('office:get-state'),
+
+  getGitBranch: (workspace?: string): Promise<string | null> =>
+    ipcRenderer.invoke('office:git-branch', workspace),
+
+  listGitBranches: (workspace?: string): Promise<GitBranches> =>
+    ipcRenderer.invoke('office:list-git-branches', workspace),
+
+  checkoutGitBranch: (name: string, workspace?: string): Promise<GitBranchActionResult> =>
+    ipcRenderer.invoke('office:checkout-git-branch', name, workspace),
+
+  createGitBranch: (name: string, workspace?: string): Promise<GitBranchActionResult> =>
+    ipcRenderer.invoke('office:create-git-branch', name, workspace),
+
+  checkPrerequisites: (): Promise<PrerequisitesReport> =>
+    ipcRenderer.invoke('office:check-prerequisites'),
+
+  acknowledgePrerequisites: (): Promise<PrerequisitesReport> =>
+    ipcRenderer.invoke('office:acknowledge-prerequisites'),
+
+  checkOrchestrationStatus: (): Promise<OrchestrationStatusReport> =>
+    ipcRenderer.invoke('office:check-orchestration-status'),
+
+  setNotificationSettings: (settings: NotificationSettings): Promise<OfficeState> =>
+    ipcRenderer.invoke('office:set-notification-settings', settings),
+
+  showNotification: (payload: TaskNotification): Promise<boolean> =>
+    ipcRenderer.invoke('office:show-notification', payload),
+
+  onNotificationClick: (cb: (payload: { workspace: string; sessionID?: string }) => void): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: { workspace: string; sessionID?: string },
+    ): void => cb(payload);
+    ipcRenderer.on('office:notification-click', listener);
+    return () => {
+      ipcRenderer.removeListener('office:notification-click', listener);
+    };
+  },
+
+  openNotificationSettings: (): Promise<boolean> =>
+    ipcRenderer.invoke('office:open-notification-settings'),
+
+  getNotificationStatus: (): Promise<NotificationStatus> =>
+    ipcRenderer.invoke('office:get-notification-status'),
+
+  checkNotificationPermission: (): Promise<NotificationStatus> =>
+    ipcRenderer.invoke('office:check-notification-permission'),
+
+  openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('office:open-external', url),
 
   onState: (cb: (state: OfficeState) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, state: OfficeState): void => cb(state);

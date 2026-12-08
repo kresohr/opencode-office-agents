@@ -32,6 +32,33 @@ export interface OfficeState {
   port: number | null;
   version?: string;
   error?: string;
+  /** Native task-completion notification preferences. */
+  notifications?: NotificationSettings;
+  /** Host OS, so settings can show the right notification guidance. */
+  platform?: string;
+}
+
+export interface NotificationSettings {
+  enabled: boolean;
+  /** Play the OS notification sound; ignored when `enabled` is false. */
+  sound: boolean;
+}
+
+export interface TaskNotification {
+  title: string;
+  body: string;
+  workspace: string;
+  /** Optional session to open when the notification is clicked. */
+  sessionID?: string;
+}
+
+export type NotificationPermissionStatus = 'granted' | 'denied' | 'unsupported' | 'unknown';
+
+export interface NotificationStatus {
+  supported: boolean;
+  status: NotificationPermissionStatus;
+  checkedAt?: number;
+  error?: string;
 }
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -43,7 +70,15 @@ export interface BridgeResponse<T = unknown> {
   error?: string;
 }
 
-/* ------------------------------- OpenCode ------------------------------- */
+/* -------------------------------- OpenCode ------------------------------- */
+
+/** One skill OpenCode has loaded for a project (global or project-local). */
+export interface SkillInfo {
+  name: string;
+  description?: string;
+  /** Absolute path to the skill's SKILL.md (or its directory). */
+  location?: string;
+}
 
 export interface SessionModel {
   id: string;
@@ -202,6 +237,23 @@ export interface ConfigWriteResult {
   error?: string;
 }
 
+/** Installed/configured status for an orchestration plugin shown in Sub-agents. */
+export interface OrchestrationPluginStatus {
+  id: 'oh-my-opencode-slim' | 'oh-my-opencode';
+  label: string;
+  installed: boolean;
+  version?: string;
+  /** Where it was found, or why it is considered missing. */
+  detail?: string;
+  /** Official repository / installation instructions. */
+  installUrl: string;
+}
+
+export interface OrchestrationStatusReport {
+  checkedAt: number;
+  plugins: OrchestrationPluginStatus[];
+}
+
 /* ---------------------------- Workspace files --------------------------- */
 
 export interface WorkspaceFileContent {
@@ -232,9 +284,63 @@ export interface UsageResult {
 
 /* -------------------------------- Bridge -------------------------------- */
 
+/** Local-branch snapshot for a workspace's git repository. */
+export interface GitBranches {
+  /** Checked-out branch, or null for detached HEAD / non-repo. */
+  current: string | null;
+  /** Local branch names. Empty when the workspace is not a git repo. */
+  branches: string[];
+}
+
+export interface GitBranchActionResult {
+  ok: boolean;
+  /** The branch now checked out when `ok` is true. */
+  branch?: string;
+  error?: string;
+}
+
+/* --------------------------- Prerequisites ------------------------------ */
+
+export type PrerequisiteId = 'npm' | 'opencode' | 'oh-my-opencode-slim';
+
+export interface PrerequisiteItem {
+  id: PrerequisiteId;
+  label: string;
+  /** False only for oh-my-opencode-slim, which the app can run without. */
+  required: boolean;
+  installed: boolean;
+  version?: string;
+  /** Where it was found, or why it is considered missing. */
+  detail?: string;
+  installUrl: string;
+  installLabel: string;
+}
+
+export interface PrerequisitesReport {
+  checkedAt: number;
+  items: PrerequisiteItem[];
+  allRequiredInstalled: boolean;
+  /** The first-run checklist has been dismissed at least once. */
+  acknowledged: boolean;
+}
+
 export interface OfficeBridge {
   /** Current server/workspace state. */
   getState(): Promise<OfficeState>;
+  /** Checked-out git branch for a workspace (active when omitted), or null when not a git repo. */
+  getGitBranch(workspace?: string): Promise<string | null>;
+  /** Local branches of a workspace's git repo (active project when omitted). */
+  listGitBranches(workspace?: string): Promise<GitBranches>;
+  /** Check out an existing local branch. */
+  checkoutGitBranch(name: string, workspace?: string): Promise<GitBranchActionResult>;
+  /** Create a branch from HEAD and check it out. */
+  createGitBranch(name: string, workspace?: string): Promise<GitBranchActionResult>;
+  /** Background check for npm, OpenCode and the optional orchestration plugin. */
+  checkPrerequisites(): Promise<PrerequisitesReport>;
+  /** Mark the first-run prerequisites checklist as dismissed. */
+  acknowledgePrerequisites(): Promise<PrerequisitesReport>;
+  /** Open an allowlisted https install/docs URL in the default browser. */
+  openExternal(url: string): Promise<boolean>;
   /** Subscribe to server state changes. Returns unsubscribe. */
   onState(cb: (state: OfficeState) => void): () => void;
   /** Subscribe to OpenCode SSE envelopes forwarded by the main process. */
@@ -265,6 +371,20 @@ export interface OfficeBridge {
   getUsage(provider: UsageProvider): Promise<UsageResult>;
   readConfig(kind: ConfigKind, workspace?: string): Promise<ConfigFileInfo>;
   writeConfig(kind: ConfigKind, data: Record<string, unknown>, workspace?: string): Promise<ConfigWriteResult>;
+  /** Installed/configured status of oh-my-opencode-slim and oh-my-opencode. */
+  checkOrchestrationStatus(): Promise<OrchestrationStatusReport>;
+  /** Persist native notification preferences and return the updated state. */
+  setNotificationSettings(settings: NotificationSettings): Promise<OfficeState>;
+  /** Show a native OS notification. Returns false when disabled/unsupported. */
+  showNotification(payload: TaskNotification): Promise<boolean>;
+  /** Fires when a native notification is clicked. Returns unsubscribe. */
+  onNotificationClick(cb: (payload: { workspace: string; sessionID?: string }) => void): () => void;
+  /** Open the OS notification-permission settings. Returns false when unsupported. */
+  openNotificationSettings(): Promise<boolean>;
+  /** Last known OS notification permission (no probe). */
+  getNotificationStatus(): Promise<NotificationStatus>;
+  /** Probe the OS notification permission; may briefly show a silent notification. */
+  checkNotificationPermission(): Promise<NotificationStatus>;
   /** Read a UTF-8 text file from a workspace (active when omitted; max 2 MiB). */
   readWorkspaceFile(path: string, workspace?: string): Promise<WorkspaceFileContent>;
   /** Write a UTF-8 text file in a workspace (active when omitted; max 2 MiB). */
