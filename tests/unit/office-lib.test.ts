@@ -118,9 +118,10 @@ describe('renderer bridge helpers', () => {
     await replyQuestion('ses_1', 'que_1', [['A']]);
     expect(b.request).toHaveBeenCalledWith('POST', '/question/que_1/reply', {
       answers: [['A']],
+      sessionID: 'ses_1',
     });
     await rejectQuestion('ses_1', 'que_1');
-    expect(b.request).toHaveBeenCalledWith('POST', '/question/que_1/reject', undefined);
+    expect(b.request).toHaveBeenCalledWith('POST', '/question/que_1/reject', { sessionID: 'ses_1' });
   });
 
   it('delegates config read/write and workspace switching', async () => {

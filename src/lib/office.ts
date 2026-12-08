@@ -129,11 +129,10 @@ export async function replyQuestion(
   answers: string[][],
   workspace?: string,
 ): Promise<void> {
-  void sessionID;
   await request(
     'POST',
     `/question/${encodeURIComponent(requestID)}/reply`,
-    { answers },
+    { answers, sessionID },
     workspace,
   );
 }
@@ -143,11 +142,10 @@ export async function rejectQuestion(
   requestID: string,
   workspace?: string,
 ): Promise<void> {
-  void sessionID;
   await request(
     'POST',
     `/question/${encodeURIComponent(requestID)}/reject`,
-    undefined,
+    { sessionID },
     workspace,
   );
 }

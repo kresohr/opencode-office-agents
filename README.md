@@ -64,11 +64,75 @@ and subscribes to project-tagged events:
 - the canvas (`src/ui/OfficeCanvas.tsx`) draws the room plate, the robot sprites
   and the status labels, while React renders the surrounding UI.
 
-## Requirements
+## Prerequisites
 
-- **Node.js ≥ 22**
-- The **`opencode` CLI** on your `PATH` (or set `OFFICE_OPENCODE_BIN` to its path).
+Office OS is a **client** for OpenCode — it does **not** bundle the CLI. A fresh machine needs the CLI, at least one authenticated provider, and a project folder.
+
+### 1. Install the OpenCode CLI
+
+Office OS auto-detects **OpenCode 1.x** (tested with 1.18.27–1.19.x) and **OpenCode 2.4.6+** (v2 API).
+
+**macOS / Linux**
+
+```bash
+npm i -g opencode-ai@1.19.6     # v1 CLI for Office OS 1.0.1
+# or, if your Homebrew formula still serves v1:
+brew install opencode
+```
+
+**Windows**
+
+```powershell
+npm i -g opencode-ai@1.19.6
+# ensure %APPDATA%\npm is on PATH, then reopen the terminal
+```
+
+**OpenCode 2.x** (`2.4.6+`) is a different package and API (`@opencode/cli`, `/api/*`). This build auto-detects and supports it; the older 1.0.1 release was v1-only.
+
+```bash
+npm i -g @opencode/cli@latest          # OpenCode 2.x
+# or: curl -fsSL https://opencode.ai/v2/install | bash
+# or: brew install anomalyco/tap/opencode-v2
+```
+
+| Office OS | OpenCode CLI |
+| --- | --- |
+| 1.0.1 | 1.x |
+| this build | 1.x and 2.4.6+ (auto-detected) |
+
+Verify the CLI the app will use:
+
+```bash
+opencode --version
+```
+
+If `opencode` is not on `PATH` (common on Windows), set `OFFICE_OPENCODE_BIN` to the full executable path.
+
+### 2. Authenticate a provider
+
+```bash
+opencode auth login
+```
+
+Pick a provider and model. Alternatively set provider env vars (e.g. `ANTHROPIC_API_KEY`) for the process that launches Office OS. The server can start without provider auth, but prompts need one.
+
+### 3. Open a project
+
+Choose a folder from the top bar. The app spawns a local `opencode serve` in that folder (one per open project).
+
+### 4. Other requirements
+
+- **Node.js ≥ 22** only when running from source or installing the CLI via npm. The packaged app does not need Node.
+- **Git** recommended (OpenCode uses snapshots/workspaces).
 - macOS, Windows, or Linux.
+- Network access for provider authentication and model updates.
+
+### 5. Troubleshooting
+
+- `opencode --version` must match the supported major (`1.x` for Office OS 1.0.1).
+- Run the server manually: `opencode serve --hostname 127.0.0.1 --port 4096 --print-logs`.
+- If you see “server did not become ready”, check the app's server log for the CLI error and verify the CLI path.
+- The older 1.0.1 release supports v1 only; this build supports v1 and v2.4.6+. If v2 is detected but the UI cannot load, check the server log and your CLI version.
 
 ## Install
 
@@ -119,8 +183,19 @@ events. Other open projects keep running in the background.
 | `OFFICE_OPENCODE_BIN` | Path to the `opencode` binary (default `opencode`). |
 | `OFFICE_STATE_DIR` | Override where `state.json` (open projects, active project, recents) is stored. |
 | `OFFICE_E2E_HEADLESS` | Keep the Electron window hidden during the Playwright e2e suite. |
+| `OFFICE_KEEP_SERVERS` | Set to `0` to stop project servers when the app quits. By default each project's server is detached and reconnected on the next launch. |
 | `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD` | Basic-auth credentials for the local servers. If no password is set, the app generates a per-launch secret and injects it into every managed server. |
 | `VITE_DEV_SERVER_URL` | Set by the dev tooling to load the renderer from Vite. |
+
+### Background servers
+
+Each open project's `opencode serve` is detached, so it keeps running when the
+Office OS window is closed or restarted. On launch the app probes the persisted
+server and reconnects to its event stream; explicitly closing a project stops its
+server. Set `OFFICE_KEEP_SERVERS=0` to stop servers with the app instead.
+
+The local server password and per-project server URLs/PIDs are stored in
+`state.json` (mode `0600`) so reconnects work and background tasks survive.
 
 ## Build & package
 

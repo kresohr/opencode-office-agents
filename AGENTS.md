@@ -60,7 +60,8 @@ Compact/split the work, re-run `npm run assets:preview`, and only reference
 ## Layout
 
 ```
-electron/              main process + preload bridge (server lifecycle, SSE, config IO, usage)
+electron/              main process + preload bridge (project registry, SSE, config, usage, file IO)
+electron/lib/protocol.ts  OpenCode v1/v2 request/response/event adapter
 src/shared/types.ts    IPC + OpenCode API contract (types only)
 src/lib/office.ts      renderer helpers over window.office
 src/data/room.ts       room plate (2752x1536), orchestrator spots, 6 robot stands
@@ -97,15 +98,25 @@ scripts/               sprite/asset preprocessing + smoke tooling
   free port and SSE stream; switching the active project does not stop another project's server,
   so in-flight tasks keep running in the background. The main process owns the project registry.
 - Auth: Basic auth from `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD`; if no password is supplied the main process generates a per-launch secret and injects it into every managed server.
-- SSE stream: `GET /event` per project. The main process forwards each envelope tagged with
-  `workspace`, so the renderer can route events from background projects.
-- `GET /config/providers` → models grouped by provider (`opencode-go`, `opencode`, others).
+- Two OpenCode generations are supported and auto-detected: v1 (`/global/health`, `/session`,
+  `/event`) and v2.4.6+ (`/api/info`, `/api/session`, `/api/event`, Basic auth).
+  `electron/lib/protocol.ts` maps v2 requests/responses/events to the v1 renderer contract.
+- SSE stream: `GET /event` (v1) or `GET /api/event` (v2) per project. The main process normalizes
+  v2 events to v1 names/shapes and forwards each envelope tagged with `workspace`, so the renderer
+  can route events from background projects.
+- v2 questions are forms (`form.created/replied/cancelled`) normalized to `question.*`; v2
+  permissions reply with `{decision}`.
+- `GET /config/providers` → models grouped by provider (`opencode-go`, `opencode`, others). For v2
+  the adapter combines `/api/provider` and `/api/model`.
 - Bridge calls accept an optional trailing `workspace` (requests, config/file IO). When omitted they
   target the active project. Project lifecycle IPC: `open-project`, `activate-project`,
   `close-project` (`set-workspace` remains an alias for `open-project`).
 - Open projects and the active project are persisted by the main process in `state.json`
   (`recents`, `projects`, `workspace`; max 5 open). `OFFICE_STATE_DIR` overrides the state directory
   (used by the E2E harness).
+- Servers are spawned detached and kept alive across app restarts; their URL/port/PID and the local
+  password are persisted in `state.json` (`runtimes`, `serverPassword`, mode `0600`) so startup can
+  reconnect. `OFFICE_KEEP_SERVERS=0` restores stop-on-quit behavior (used by e2e/smoke).
 
 ## Open source / licensing
 

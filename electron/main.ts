@@ -26,6 +26,20 @@ import { configPath as resolveConfigPath, readConfigFile, writeConfigFile } from
 import { readWorkspaceFile, writeWorkspaceFile } from './lib/workspace-file';
 import { findFreePort, sleep } from './lib/port';
 import {
+  adaptV2Event,
+  createV2EventState,
+  isRecord,
+  mapV2Agents,
+  mapV2FsEntries,
+  mapV2FsPaths,
+  mapV2Messages,
+  mapV2PromptBody,
+  mapV2Providers,
+  mapV2SessionResponse,
+  mapV2Sessions,
+  type V2EventState,
+} from './lib/protocol';
+import {
   buildContentSecurityPolicy,
   isAllowedNavigation,
   isTrustedDevServerUrl,
@@ -61,7 +75,7 @@ const IS_DEV = DEV_SERVER_URL !== null;
 // Must run before the app is ready; BrowserWindows also request sandbox below.
 app.enableSandbox();
 
-const READY_TIMEOUT_MS = 20_000;
+const READY_TIMEOUT_MS = 30_000;
 const READY_POLL_MS = 300;
 const REQUEST_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 3_000;
@@ -83,19 +97,41 @@ const authUsername = process.env.OPENCODE_SERVER_USERNAME || 'opencode';
  * we generate a per-launch random secret and inject it into the child env so
  * the server and the client agree. Never logged.
  */
-const authPassword =
-  process.env.OPENCODE_SERVER_PASSWORD || randomBytes(32).toString('hex');
-/** Base64 basic-auth header; never logged. */
-const authHeader: string | undefined = buildBasicAuthHeader(authUsername, authPassword);
+const envPassword =
+  process.env.OPENCODE_PASSWORD || process.env.OPENCODE_SERVER_PASSWORD || '';
+let authPassword = envPassword || randomBytes(32).toString('hex');
+/** v1 Basic auth header (configurable username); never logged. */
+let authHeader: string | undefined = buildBasicAuthHeader(authUsername, authPassword);
+/** v2 hard-codes the Basic-auth username to `opencode`. */
+let v2AuthHeader: string | undefined = buildBasicAuthHeader('opencode', authPassword);
 
-const childEnv: NodeJS.ProcessEnv = {
-  ...process.env,
-  OPENCODE_SERVER_USERNAME: authUsername,
-  OPENCODE_SERVER_PASSWORD: authPassword,
-};
+function buildChildEnv(password: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    OPENCODE_SERVER_USERNAME: authUsername,
+    OPENCODE_SERVER_PASSWORD: password,
+    // v2 reads OPENCODE_PASSWORD; v1 keeps the *_SERVER_* names.
+    OPENCODE_PASSWORD: password,
+  };
+}
+
+let childEnv: NodeJS.ProcessEnv = buildChildEnv(authPassword);
 
 function authHeaders(extra?: Record<string, string>): Record<string, string> {
   return withAuth(authHeader, extra);
+}
+
+function v2AuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  return withAuth(v2AuthHeader, extra);
+}
+
+/** Load/replace the persisted server password so restarts can reconnect. */
+function configureAuth(password: string): void {
+  if (!password) return;
+  authPassword = password;
+  authHeader = buildBasicAuthHeader(authUsername, authPassword);
+  v2AuthHeader = buildBasicAuthHeader('opencode', authPassword);
+  childEnv = buildChildEnv(authPassword);
 }
 
 /* -------------------------------- state -------------------------------- */
@@ -109,11 +145,34 @@ interface ProjectRuntime {
   serverPort: number | null;
   status: ServerStatus;
   version?: string;
+  /** Detected server generation. Null until the readiness probe succeeds. */
+  api: 'v1' | 'v2' | null;
+  /** Rolling tail of this project's child output (diagnostics on timeout). */
+  output: string;
+  /** PID of the (possibly detached) server process. */
+  pid?: number;
+  /** True when spawned detached / adopted from a previous run. */
+  detached: boolean;
+  /** v2 streaming part accumulators, per project. */
+  stream: V2EventState;
   lastError?: string;
   generation: number;
   sseAbort: AbortController | null;
   reconnectTimer: NodeJS.Timeout | null;
 }
+
+interface PersistedRuntime {
+  workspace: string;
+  url: string;
+  port: number;
+  pid?: number;
+  api: 'v1' | 'v2' | null;
+  version?: string;
+}
+
+/** Detached servers keep running when the app quits (opt out with 0). */
+const KEEP_SERVERS = process.env.OFFICE_KEEP_SERVERS !== '0';
+const persistedRuntimes = new Map<string, PersistedRuntime>();
 
 const projects = new Map<string, ProjectRuntime>();
 let activeWorkspace = '';
@@ -150,6 +209,11 @@ function appendLog(chunk: Buffer | string): void {
     const removed = logBuffer.shift();
     logChars -= removed ? removed.length : 0;
   }
+}
+
+function appendRuntimeOutput(runtime: ProjectRuntime, chunk: Buffer | string): void {
+  const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+  runtime.output = `${runtime.output}${text}`.slice(-4000);
 }
 
 function frameTreeNodeId(frame: WebFrameMain | null | undefined): number | null {
@@ -198,6 +262,11 @@ function runtimeFor(ws: string): ProjectRuntime {
       serverUrl: null,
       serverPort: null,
       status: 'idle',
+      api: null,
+      output: '',
+      pid: undefined,
+      detached: false,
+      stream: createV2EventState(),
       generation: 0,
       sseAbort: null,
       reconnectTimer: null,
@@ -272,64 +341,53 @@ function rememberWorkspace(directory: string): void {
 async function persistWorkspace(): Promise<void> {
   try {
     await fs.mkdir(path.dirname(stateFile()), { recursive: true });
-    await fs.writeFile(
-      stateFile(),
-      JSON.stringify(
-        { workspace: activeWorkspace, recents: recentWorkspaces, projects: openWorkspaces },
-        null,
-        2,
-      ),
-      'utf8',
-    );
+    const runtimes: PersistedRuntime[] = [];
+    for (const runtime of projects.values()) {
+      if (!runtime.serverUrl || !runtime.serverPort) continue;
+      runtimes.push({ workspace: runtime.workspace, url: runtime.serverUrl, port: runtime.serverPort, pid: runtime.pid ?? runtime.child?.pid, api: runtime.api, version: runtime.version });
+    }
+    await fs.writeFile(stateFile(), JSON.stringify({ workspace: activeWorkspace, recents: recentWorkspaces, projects: openWorkspaces, serverPassword: authPassword, runtimes }, null, 2), 'utf8');
+    await fs.chmod(stateFile(), 0o600).catch(() => {});
   } catch (err) {
-    appendLog(`[office] failed to persist workspace: ${errorMessage(err)}\n`);
+    appendLog(`[office] failed to persist workspace: ${errorMessage(err)}
+`);
   }
 }
 
 async function resolveInitialWorkspace(): Promise<void> {
   let candidate = process.env.OFFICE_WORKSPACE || '';
   let savedProjects: string[] = [];
-  // Always load recents, even when OFFICE_WORKSPACE is provided. Otherwise a
-  // launch with an explicit workspace silently wipes the saved recent list.
   try {
     const raw = await fs.readFile(stateFile(), 'utf8');
-    const parsed = JSON.parse(raw) as {
-      workspace?: unknown;
-      recents?: unknown;
-      projects?: unknown;
-    };
-    if (Array.isArray(parsed.recents)) {
-      recentWorkspaces = parsed.recents.filter((w): w is string => typeof w === 'string').slice(0, 5);
+    const parsed = JSON.parse(raw) as { workspace?: unknown; recents?: unknown; projects?: unknown; serverPassword?: unknown; runtimes?: unknown };
+    if (!envPassword && typeof parsed.serverPassword === 'string' && parsed.serverPassword.length > 0) configureAuth(parsed.serverPassword);
+    if (Array.isArray(parsed.runtimes)) {
+      for (const entry of parsed.runtimes) {
+        if (!entry || typeof entry !== 'object') continue;
+        const item = entry as Partial<PersistedRuntime>;
+        if (typeof item.workspace !== 'string' || typeof item.url !== 'string' || typeof item.port !== 'number') continue;
+        const ws = await normalizeWorkspace(item.workspace);
+        persistedRuntimes.set(ws, { workspace: ws, url: item.url, port: item.port, pid: typeof item.pid === 'number' ? item.pid : undefined, api: item.api === 'v1' || item.api === 'v2' ? item.api : null, version: typeof item.version === 'string' ? item.version : undefined });
+      }
     }
-    if (Array.isArray(parsed.projects)) {
-      savedProjects = parsed.projects.filter((w): w is string => typeof w === 'string');
-    }
+    if (Array.isArray(parsed.recents)) recentWorkspaces = parsed.recents.filter((w): w is string => typeof w === 'string').slice(0, 5);
+    if (Array.isArray(parsed.projects)) savedProjects = parsed.projects.filter((w): w is string => typeof w === 'string');
     if (!candidate && typeof parsed.workspace === 'string' && parsed.workspace.length > 0) {
       const stat = await fs.stat(parsed.workspace).catch(() => null);
       if (stat?.isDirectory()) candidate = parsed.workspace;
     }
-  } catch {
-    /* no saved state yet */
-  }
+  } catch { /* no saved state yet */ }
 
   activeWorkspace = await normalizeWorkspace(candidate || process.cwd());
-
   const normalizedSaved: string[] = [];
   for (const ws of savedProjects) {
     if (!ws) continue;
     const normalized = await normalizeWorkspace(ws);
-    // Drop saved projects that no longer exist on disk.
     const stat = await fs.stat(normalized).catch(() => null);
     if (stat?.isDirectory()) normalizedSaved.push(normalized);
   }
-  openWorkspaces = [...new Set([activeWorkspace, ...normalizedSaved].filter((ws) => ws.length > 0))].slice(
-    0,
-    MAX_OPEN_PROJECTS,
-  );
-
-  // Seed the allowlist from the active workspace, every open project and every
-  // saved recent so existing workspace switching keeps working without a fresh
-  // picker grant.
+  openWorkspaces = [...new Set([activeWorkspace, ...normalizedSaved].filter((ws) => ws.length > 0))].slice(0, MAX_OPEN_PROJECTS);
+  for (const ws of [...persistedRuntimes.keys()]) if (!openWorkspaces.includes(ws)) persistedRuntimes.delete(ws);
   approvedWorkspaces.clear();
   approvedWorkspaces.add(activeWorkspace);
   for (const ws of [...openWorkspaces, ...recentWorkspaces]) {
@@ -337,17 +395,13 @@ async function resolveInitialWorkspace(): Promise<void> {
     approvedWorkspaces.add(ws);
     approvedWorkspaces.add(await normalizeWorkspace(ws));
   }
-
   rememberWorkspace(activeWorkspace);
-
-  // Create idle runtimes for every open project; servers are started lazily.
   for (const ws of openWorkspaces) runtimeFor(ws);
-
   await persistWorkspace();
 }
 
 /**
- * OpenCode reports `session.directory` as a real path. Resolve symlinks up
+ * OpenCode reports `session.directory` as a real path `session.directory` as a real path. Resolve symlinks up
  * front (macOS `/tmp` -> `/private/tmp`) so workspace scoping compares like
  * with like.
  */
@@ -385,60 +439,82 @@ function killChildTree(proc: ChildProcess, force: boolean): void {
   }
 }
 
+function killPidTree(pid: number, force: boolean): void {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    try { execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already gone */ }
+    return;
+  }
+  try { process.kill(-pid, force ? 'SIGKILL' : 'SIGTERM'); }
+  catch { try { process.kill(pid, force ? 'SIGKILL' : 'SIGTERM'); } catch { /* already gone */ } }
+}
+
 /** Stop one project's server and invalidate any in-flight async work for it. */
 async function stopProject(runtime: ProjectRuntime, remove: boolean): Promise<void> {
   runtime.generation += 1;
-
-  if (runtime.reconnectTimer) {
-    clearTimeout(runtime.reconnectTimer);
-    runtime.reconnectTimer = null;
-  }
-  if (runtime.sseAbort) {
-    try {
-      runtime.sseAbort.abort();
-    } catch {
-      /* ignore */
-    }
-    runtime.sseAbort = null;
-  }
-
+  if (runtime.reconnectTimer) { clearTimeout(runtime.reconnectTimer); runtime.reconnectTimer = null; }
+  if (runtime.sseAbort) { try { runtime.sseAbort.abort(); } catch { /* ignore */ } runtime.sseAbort = null; }
   const proc = runtime.child;
-  runtime.child = null;
-  if (proc && proc.exitCode === null) {
+  const pid = runtime.pid ?? proc?.pid;
+  runtime.child = null; runtime.pid = undefined;
+  if (runtime.detached && pid) {
+    killPidTree(pid, false);
+    await sleep(600);
+    killPidTree(pid, true);
+  } else if (proc && proc.exitCode === null) {
     await new Promise<void>((resolve) => {
       let settled = false;
-      const finish = (): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve();
-      };
+      const finish = (): void => { if (settled) return; settled = true; clearTimeout(timer); resolve(); };
       proc.once('exit', finish);
-      const timer = setTimeout(() => {
-        killChildTree(proc, true);
-        finish();
-      }, STOP_GRACE_MS);
+      const timer = setTimeout(() => { killChildTree(proc, true); finish(); }, STOP_GRACE_MS);
       timer.unref?.();
       killChildTree(proc, false);
     });
   }
-
-  runtime.serverUrl = null;
-  runtime.serverPort = null;
-  runtime.version = undefined;
-  runtime.lastError = undefined;
-  runtime.status = 'idle';
-
-  if (remove) {
-    projects.delete(runtime.workspace);
-  }
-
+  runtime.serverUrl = null; runtime.serverPort = null; runtime.version = undefined;
+  runtime.api = null; runtime.detached = false; runtime.output = '';
+  runtime.lastError = undefined; runtime.status = 'idle';
+  persistedRuntimes.delete(runtime.workspace);
+  if (remove) projects.delete(runtime.workspace);
+  await persistWorkspace().catch(() => {});
   broadcastState();
 }
 
 interface HealthInfo {
   healthy?: boolean;
   version?: string;
+}
+
+interface ProbeResult {
+  ok: boolean;
+  isJson: boolean;
+  data: unknown;
+}
+
+async function probeJson(
+  baseUrl: string,
+  path: string,
+  headers: Record<string, string>,
+): Promise<ProbeResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2_000);
+  try {
+    const res = await fetch(`${baseUrl}${path}`, { headers, signal: controller.signal });
+    if (!res.ok) return { ok: false, isJson: false, data: null };
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) return { ok: true, isJson: false, data: null };
+    const text = await res.text();
+    if (!text) return { ok: true, isJson: true, data: null };
+    try {
+      return { ok: true, isJson: true, data: JSON.parse(text) };
+    } catch {
+      return { ok: true, isJson: false, data: null };
+    }
+  } catch {
+    return { ok: false, isJson: false, data: null };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function waitForReady(
@@ -452,101 +528,131 @@ async function waitForReady(
     if (runtime.status === 'error') {
       throw new Error(runtime.lastError ?? 'OpenCode server failed to start');
     }
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2_000);
-      try {
-        const res = await fetch(`${baseUrl}/global/health`, {
-          headers: authHeaders({ Accept: 'application/json' }),
-          signal: controller.signal,
-        });
-        if (res.ok) {
-          const data = (await res.json()) as HealthInfo;
-          if (data?.healthy === true) return data;
-        }
-      } finally {
-        clearTimeout(timer);
+
+    // v2: /api/info is the JSON readiness endpoint. Non-/api paths on v2 return
+    // the web UI as 200 text/html, so never accept HTML as ready.
+    const v2 = await probeJson(baseUrl, '/api/info', v2AuthHeaders({ Accept: 'application/json' }));
+    if (v2.ok && v2.isJson) {
+      const info = v2.data as { version?: unknown } | null;
+      if (info && typeof info.version === 'string') {
+        runtime.api = 'v2';
+        return { healthy: true, version: info.version };
       }
-    } catch {
-      /* not ready yet */
     }
+
+    // v1: /global/health returns { healthy: true, version }.
+    const v1 = await probeJson(
+      baseUrl,
+      '/global/health',
+      authHeaders({ Accept: 'application/json' }),
+    );
+    if (v1.ok && v1.isJson) {
+      const health = v1.data as HealthInfo | null;
+      if (health?.healthy === true) {
+        runtime.api = 'v1';
+        return health;
+      }
+    }
+
     await sleep(READY_POLL_MS);
   }
-  throw new Error(`OpenCode server did not become ready within ${READY_TIMEOUT_MS / 1000}s`);
+
+  const tail = runtime.output.trim().slice(-2000);
+  throw new Error(
+    `OpenCode server did not become ready within ${READY_TIMEOUT_MS / 1000}s` +
+      (tail ? `
+${tail}` : ''),
+  );
 }
 
-async function startProject(ws: string): Promise<OfficeState> {
+async function adoptProject(runtime: ProjectRuntime, persisted: PersistedRuntime): Promise<boolean> {
+  let api: 'v1' | 'v2' | null = null;
+  let version: string | undefined;
+  for (let attempt = 0; attempt < 3 && !api; attempt += 1) {
+    const v2 = await probeJson(persisted.url, '/api/info', v2AuthHeaders({ Accept: 'application/json' }));
+    if (v2.ok && v2.isJson) {
+      const info = v2.data as { version?: unknown } | null;
+      if (info && typeof info.version === 'string') { api = 'v2'; version = info.version; break; }
+    }
+    const v1 = await probeJson(persisted.url, '/global/health', authHeaders({ Accept: 'application/json' }));
+    if (v1.ok && v1.isJson) {
+      const health = v1.data as HealthInfo | null;
+      if (health?.healthy === true) { api = 'v1'; version = health.version; break; }
+    }
+    await sleep(300);
+  }
+  if (!api) return false;
+  runtime.generation += 1;
+  if (runtime.reconnectTimer) { clearTimeout(runtime.reconnectTimer); runtime.reconnectTimer = null; }
+  if (runtime.sseAbort) { try { runtime.sseAbort.abort(); } catch { /* ignore */ } runtime.sseAbort = null; }
+  runtime.child = null; runtime.pid = persisted.pid; runtime.serverUrl = persisted.url;
+  runtime.serverPort = persisted.port; runtime.api = api; runtime.version = version ?? persisted.version;
+  runtime.detached = true; runtime.output = ''; runtime.lastError = undefined; runtime.status = 'active';
+  const gen = runtime.generation;
+  connectEvents(runtime, gen);
+  broadcastState();
+  return true;
+}
+
+async function startProject(ws: string, options: { restart?: boolean } = {}): Promise<OfficeState> {
   const runtime = runtimeFor(ws);
+  if (!options.restart) {
+    if (runtime.status === 'active' && runtime.serverUrl) return currentState();
+    const persisted = persistedRuntimes.get(ws);
+    if (persisted && (await adoptProject(runtime, persisted))) return currentState();
+  }
   await stopProject(runtime, false);
   const gen = ++runtime.generation;
-
-  runtime.version = undefined;
-  runtime.lastError = undefined;
-  runtime.serverUrl = null;
-  runtime.serverPort = null;
+  runtime.version = undefined; runtime.api = null; runtime.output = '';
+  runtime.lastError = undefined; runtime.serverUrl = null; runtime.serverPort = null;
+  runtime.pid = undefined; runtime.detached = KEEP_SERVERS;
   setProjectStatus(runtime, 'starting');
-
   let spawnError: string | null = null;
-
   try {
     const port = await findFreePort();
     if (runtime.generation !== gen) return currentState();
-
     const baseUrl = `http://127.0.0.1:${port}`;
-    runtime.serverPort = port;
-    runtime.serverUrl = baseUrl;
-
+    runtime.serverPort = port; runtime.serverUrl = baseUrl;
     const bin = process.env.OFFICE_OPENCODE_BIN || 'opencode';
-    const proc = spawn(bin, ['serve', '--port', String(port), '--print-logs'], {
-      cwd: ws,
-      env: childEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-    runtime.child = proc;
-
-    proc.stdout?.on('data', appendLog);
-    proc.stderr?.on('data', appendLog);
-
+    const args = ['serve', '--hostname=127.0.0.1', '--port', String(port), '--print-logs'];
+    let proc: ChildProcess;
+    if (KEEP_SERVERS) {
+      proc = spawn(bin, args, { cwd: ws, env: childEnv, stdio: ['ignore', 'ignore', 'ignore'], detached: true, windowsHide: true });
+      proc.unref();
+    } else {
+      proc = spawn(bin, args, { cwd: ws, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      const onOutput = (chunk: Buffer): void => { appendLog(chunk); appendRuntimeOutput(runtime, chunk); };
+      proc.stdout?.on('data', onOutput); proc.stderr?.on('data', onOutput);
+    }
+    runtime.child = proc; runtime.pid = proc.pid;
     proc.once('error', (err) => {
       spawnError = `Failed to start "${bin}": ${errorMessage(err)}`;
-      appendLog(`[office] ${spawnError}\n`);
+      appendLog(`[office] ${spawnError}
+`);
       if (runtime.generation === gen) setProjectStatus(runtime, 'error', spawnError);
     });
-
     proc.once('exit', (code, signal) => {
       if (runtime.child === proc) runtime.child = null;
+      if (runtime.pid === proc.pid) runtime.pid = undefined;
       if (runtime.generation !== gen || quitting) return;
       if (spawnError) return;
-      // Server is gone: stop the SSE loop so it does not spin in reconnect mode.
-      if (runtime.sseAbort) {
-        try {
-          runtime.sseAbort.abort();
-        } catch {
-          /* ignore */
-        }
-        runtime.sseAbort = null;
-      }
-      if (runtime.reconnectTimer) {
-        clearTimeout(runtime.reconnectTimer);
-        runtime.reconnectTimer = null;
-      }
+      if (runtime.sseAbort) { try { runtime.sseAbort.abort(); } catch { /* ignore */ } runtime.sseAbort = null; }
+      if (runtime.reconnectTimer) { clearTimeout(runtime.reconnectTimer); runtime.reconnectTimer = null; }
+      persistedRuntimes.delete(runtime.workspace);
+      void persistWorkspace();
       const detail = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`;
       setProjectStatus(runtime, 'error', `OpenCode server exited (${detail})`);
     });
-
     const health = await waitForReady(baseUrl, runtime, gen);
     if (runtime.generation !== gen || quitting) return currentState();
-
     if (typeof health.version === 'string') runtime.version = health.version;
     setProjectStatus(runtime, 'active');
     connectEvents(runtime, gen);
-
+    persistedRuntimes.set(ws, { workspace: ws, url: baseUrl, port, pid: runtime.pid ?? proc.pid, api: runtime.api, version: runtime.version });
+    await persistWorkspace();
     return currentState();
   } catch (err) {
-    if (runtime.generation === gen) {
-      setProjectStatus(runtime, 'error', errorMessage(err));
-    }
+    if (runtime.generation === gen) setProjectStatus(runtime, 'error', errorMessage(err));
     return currentState();
   }
 }
@@ -557,11 +663,20 @@ function forwardEvent(workspace: string, envelope: EventEnvelope): void {
   broadcast('office:event', { ...envelope, workspace });
 }
 
-function handleSseFrame(workspace: string, frame: string): void {
+function handleSseFrame(runtime: ProjectRuntime, frame: string): void {
   const parsed = parseSseFrame(frame);
-  if (parsed && typeof parsed === 'object' && typeof (parsed as EventEnvelope).type === 'string') {
-    forwardEvent(workspace, parsed as EventEnvelope);
+  if (!parsed || typeof parsed !== 'object') return;
+  const event = parsed as Record<string, unknown>;
+  if (typeof event.type !== 'string') return;
+
+  if (runtime.api === 'v2') {
+    for (const envelope of adaptV2Event(event, runtime.workspace, runtime.stream)) {
+      forwardEvent(runtime.workspace, envelope);
+    }
+    return;
   }
+
+  forwardEvent(runtime.workspace, event as unknown as EventEnvelope);
 }
 
 function scheduleReconnect(runtime: ProjectRuntime, gen: number, attempt: number): void {
@@ -586,11 +701,20 @@ function connectEvents(runtime: ProjectRuntime, gen: number, attempt = 0): void 
 
   void (async () => {
     try {
-      const res = await fetch(`${baseUrl}/event`, {
-        headers: authHeaders({ Accept: 'text/event-stream', 'Cache-Control': 'no-cache' }),
+      const eventPath = runtime.api === 'v2' ? '/api/event' : '/event';
+      const eventHeaders =
+        runtime.api === 'v2'
+          ? v2AuthHeaders({ Accept: 'text/event-stream', 'Cache-Control': 'no-cache' })
+          : authHeaders({ Accept: 'text/event-stream', 'Cache-Control': 'no-cache' });
+      const res = await fetch(`${baseUrl}${eventPath}`, {
+        headers: eventHeaders,
         signal: controller.signal,
       });
       if (!res.ok || !res.body) throw new Error(`SSE connection failed (HTTP ${res.status})`);
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('text/event-stream')) {
+        throw new Error(`SSE connection failed (expected event stream, got ${contentType || 'unknown'})`);
+      }
 
       if (runtime.generation === gen) setProjectStatus(runtime, 'active');
 
@@ -604,7 +728,7 @@ function connectEvents(runtime: ProjectRuntime, gen: number, attempt = 0): void 
         buffer += decoder.decode(value, { stream: true });
         const { frames, rest } = extractSseFrames(buffer);
         buffer = rest;
-        for (const frame of frames) handleSseFrame(runtime.workspace, frame);
+        for (const frame of frames) handleSseFrame(runtime, frame);
       }
 
       throw new Error('SSE stream ended');
@@ -697,6 +821,26 @@ async function startActive(): Promise<void> {
   }
 }
 
+/** Reconnect every open project that still has a live detached server. */
+async function restoreProjects(): Promise<void> {
+  for (const ws of openWorkspaces) {
+    const persisted = persistedRuntimes.get(ws);
+    if (!persisted) continue;
+    const runtime = runtimeFor(ws);
+    const adopted = await adoptProject(runtime, persisted);
+    if (!adopted) persistedRuntimes.delete(ws);
+  }
+  await startActive();
+}
+
+/** Leave a detached server running while releasing our handles/timers. */
+function detachRuntime(runtime: ProjectRuntime): void {
+  runtime.generation += 1;
+  if (runtime.reconnectTimer) { clearTimeout(runtime.reconnectTimer); runtime.reconnectTimer = null; }
+  if (runtime.sseAbort) { try { runtime.sseAbort.abort(); } catch { /* ignore */ } runtime.sseAbort = null; }
+  runtime.child = null;
+}
+
 /** Resolve a workspace argument to an open project directory (or active). */
 async function resolveProjectDir(workspace?: string): Promise<string | null> {
   const dir =
@@ -732,6 +876,220 @@ async function writeConfig(
 }
 
 /* --------------------------------- IPC ---------------------------------- */
+
+
+async function v2Fetch(
+  target: ProjectRuntime,
+  method: HttpMethod,
+  requestPath: string,
+  body?: unknown,
+): Promise<BridgeResponse> {
+  const baseUrl = target.serverUrl;
+  if (!baseUrl) return { ok: false, status: 0, data: null, error: 'OpenCode server is not available' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const headers = v2AuthHeaders({ Accept: 'application/json' });
+    let payload: string | undefined;
+    if (body !== undefined && method !== 'GET') {
+      headers['Content-Type'] = 'application/json';
+      payload = JSON.stringify(body);
+      if (payload.length > MAX_REQUEST_BODY_CHARS) {
+        return { ok: false, status: 0, data: null, error: 'Request body too large' };
+      }
+    }
+    const res = await fetch(`${baseUrl}${requestPath}`, {
+      method,
+      headers,
+      body: payload,
+      signal: controller.signal,
+    });
+    const contentType = res.headers.get('content-type') || '';
+    const raw = await res.text();
+    let data: unknown = null;
+    if (raw.length > 0) {
+      if (contentType.includes('application/json')) {
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          data = raw;
+        }
+      } else {
+        data = raw;
+      }
+    }
+    if (!res.ok) {
+      const message =
+        isRecord(data) && typeof data.message === 'string'
+          ? data.message
+          : typeof data === 'string' && data.length > 0
+            ? data
+            : `HTTP ${res.status}`;
+      return { ok: false, status: res.status, data, error: message };
+    }
+    return { ok: true, status: res.status, data };
+  } catch (err) {
+    return { ok: false, status: 0, data: null, error: errorMessage(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function v2Data(response: BridgeResponse): unknown {
+  return isRecord(response.data) && 'data' in response.data ? response.data.data : response.data;
+}
+
+async function handleV2Request(
+  target: ProjectRuntime,
+  method: HttpMethod,
+  reqPath: string,
+  body?: unknown,
+): Promise<BridgeResponse> {
+  const payload = isRecord(body) ? body : {};
+  const fail = (error: string, statusCode = 0): BridgeResponse => ({ ok: false, status: statusCode, data: null, error });
+  const url = new URL(reqPath, 'http://office.local');
+  const path = url.pathname;
+  const query = url.searchParams;
+
+  if (method === 'GET' && path === '/session') {
+    const res = await v2Fetch(target, 'GET', '/api/session');
+    if (!res.ok) return res;
+    return { ...res, data: mapV2Sessions(v2Data(res), target.workspace) };
+  }
+  if (method === 'POST' && path === '/session') {
+    const res = await v2Fetch(target, 'POST', '/api/session', {
+      title: typeof payload.title === 'string' ? payload.title : undefined,
+      agent: typeof payload.agent === 'string' ? payload.agent : undefined,
+    });
+    if (!res.ok) return res;
+    return { ...res, data: mapV2SessionResponse(v2Data(res), target.workspace) };
+  }
+
+  const sessionMatch = path.match(/^\/session\/([^/]+)(?:\/(.*))?$/);
+  if (sessionMatch) {
+    const sessionID = decodeURIComponent(sessionMatch[1]);
+    const rest = sessionMatch[2] ?? '';
+    if (method === 'GET' && rest === 'message') {
+      const res = await v2Fetch(target, 'GET', `/api/session/${encodeURIComponent(sessionID)}/message`);
+      if (!res.ok) return res;
+      return { ...res, data: mapV2Messages(v2Data(res), sessionID) };
+    }
+    if (method === 'POST' && rest === 'prompt_async') {
+      const agent = typeof payload.agent === 'string' ? payload.agent : undefined;
+      if (agent) {
+        const switched = await v2Fetch(target, 'POST', `/api/session/${encodeURIComponent(sessionID)}/agent`, { agent });
+        if (!switched.ok) return switched;
+      }
+      const model = isRecord(payload.model) ? payload.model : undefined;
+      if (model && typeof model.providerID === 'string' && typeof model.modelID === 'string') {
+        const switched = await v2Fetch(target, 'POST', `/api/session/${encodeURIComponent(sessionID)}/model`, {
+          model: { providerID: model.providerID, id: model.modelID },
+        });
+        if (!switched.ok) return switched;
+      }
+      const res = await v2Fetch(target, 'POST', `/api/session/${encodeURIComponent(sessionID)}/prompt`, mapV2PromptBody(payload));
+      return { ...res, data: null };
+    }
+    if (method === 'POST' && rest === 'abort') {
+      return v2Fetch(target, 'POST', `/api/session/${encodeURIComponent(sessionID)}/interrupt`, {});
+    }
+    const permissionMatch = rest.match(/^permissions\/([^/]+)$/);
+    if (method === 'POST' && permissionMatch) {
+      const permissionID = decodeURIComponent(permissionMatch[1]);
+      const response = typeof payload.response === 'string' ? payload.response : 'reject';
+      return v2Fetch(
+        target,
+        'POST',
+        `/api/session/${encodeURIComponent(sessionID)}/permission/${encodeURIComponent(permissionID)}/reply`,
+        { decision: response },
+      );
+    }
+  }
+
+  const questionMatch = path.match(/^\/question\/([^/]+)\/(reply|reject)$/);
+  if (method === 'POST' && questionMatch) {
+    const requestID = decodeURIComponent(questionMatch[1]);
+    const action = questionMatch[2];
+    const sessionID = typeof payload.sessionID === 'string' ? payload.sessionID : '';
+    if (!sessionID) return fail('Question reply is missing its session', 400);
+    if (action === 'reject') {
+      return v2Fetch(target, 'DELETE', `/api/session/${encodeURIComponent(sessionID)}/form/${encodeURIComponent(requestID)}`);
+    }
+    const answers = Array.isArray(payload.answers) ? payload.answers : [];
+    const forms = await v2Fetch(target, 'GET', `/api/session/${encodeURIComponent(sessionID)}/form`);
+    if (!forms.ok) return forms;
+    const list = v2Data(forms);
+    const form = Array.isArray(list)
+      ? list.find((item) => isRecord(item) && item.id === requestID)
+      : undefined;
+    const fields = isRecord(form) && Array.isArray(form.fields) ? form.fields.filter(isRecord) : [];
+    const answer: Record<string, unknown> = {};
+    fields.forEach((field, index) => {
+      const key = typeof field.key === 'string' ? field.key : `q${index}`;
+      const selected = Array.isArray(answers[index]) ? (answers[index] as unknown[]).map(String) : [];
+      if (field.type === 'multiselect') {
+        const options = Array.isArray(field.options) ? field.options.filter(isRecord) : [];
+        answer[key] = selected.map((label) => {
+          const option = options.find((entry) => String(entry.label ?? '') === label);
+          return option && typeof option.value === 'string' ? option.value : label;
+        });
+      } else if (Array.isArray(field.options) && field.options.length > 0) {
+        const option = field.options.filter(isRecord).find((entry) => String(entry.label ?? '') === selected[0]);
+        answer[key] = option && typeof option.value === 'string' ? option.value : selected[0] ?? '';
+      } else if (field.type === 'boolean') {
+        answer[key] = selected[0] === 'Yes' || selected[0] === 'true';
+      } else if (field.type === 'number' || field.type === 'integer') {
+        const value = Number(selected[0]);
+        answer[key] = Number.isFinite(value) ? value : selected[0] ?? '';
+      } else {
+        answer[key] = selected[0] ?? '';
+      }
+    });
+    if (fields.length === 0) {
+      answers.forEach((value, index) => {
+        answer[`q${index}`] = value;
+      });
+    }
+    return v2Fetch(
+      target,
+      'POST',
+      `/api/session/${encodeURIComponent(sessionID)}/form/${encodeURIComponent(requestID)}/reply`,
+      { answer },
+    );
+  }
+
+  if (method === 'GET' && path === '/agent') {
+    const res = await v2Fetch(target, 'GET', '/api/agent');
+    if (!res.ok) return res;
+    return { ...res, data: mapV2Agents(v2Data(res)) };
+  }
+  if (method === 'GET' && path === '/config/providers') {
+    const [providers, models] = await Promise.all([
+      v2Fetch(target, 'GET', '/api/provider'),
+      v2Fetch(target, 'GET', '/api/model'),
+    ]);
+    if (!providers.ok) return providers;
+    if (!models.ok) return models;
+    return { ok: true, status: 200, data: mapV2Providers(v2Data(providers), v2Data(models)) };
+  }
+  if (method === 'GET' && path === '/file') {
+    const targetPath = query.get('path') ?? '';
+    const suffix = targetPath ? `?path=${encodeURIComponent(targetPath)}` : '';
+    const res = await v2Fetch(target, 'GET', `/api/fs/list${suffix}`);
+    if (!res.ok) return res;
+    return { ...res, data: mapV2FsEntries(v2Data(res)) };
+  }
+  if (method === 'GET' && path === '/find/file') {
+    const search = query.get('query') ?? '';
+    const limit = query.get('limit') ?? '100';
+    const suffix = `?query=${encodeURIComponent(search)}&limit=${encodeURIComponent(limit)}`;
+    const res = await v2Fetch(target, 'GET', `/api/fs/find${suffix}`);
+    if (!res.ok) return res;
+    return { ...res, data: mapV2FsPaths(v2Data(res)) };
+  }
+
+  return fail(`OpenCode v2 adapter does not handle ${method} ${path}`, 501);
+}
 
 function registerIpc(): void {
   if (handlersRegistered) return;
@@ -784,6 +1142,9 @@ function registerIpc(): void {
         const baseUrl = target.serverUrl;
         if (!baseUrl) return fail('OpenCode server is not available');
         if (target.status === 'starting') return fail('OpenCode server is still starting');
+        if (target.api === 'v2') {
+          return handleV2Request(target, method, reqPath, body);
+        }
 
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -883,7 +1244,7 @@ function registerIpc(): void {
       target = activeRuntime();
     }
     if (!target) return currentState();
-    return startProject(target.workspace);
+    return startProject(target.workspace, { restart: true });
   });
 
   ipcMain.handle(
@@ -1077,19 +1438,29 @@ app.whenReady().then(async () => {
   await resolveInitialWorkspace();
   registerIpc();
   createWindow();
-  void startActive();
+  void restoreProjects();
 });
 
 app.on('before-quit', (event) => {
   if (quitting) return;
   quitting = true;
   event.preventDefault();
+  if (KEEP_SERVERS) {
+    void (async () => {
+      await persistWorkspace();
+      for (const runtime of projects.values()) detachRuntime(runtime);
+      app.quit();
+    })();
+    return;
+  }
   void Promise.all([...projects.values()].map((runtime) => stopProject(runtime, false)))
     .finally(() => app.quit());
 });
 
 process.on('exit', () => {
+  if (KEEP_SERVERS) return;
   for (const runtime of projects.values()) {
     if (runtime.child) killChildTree(runtime.child, true);
+    else if (runtime.pid) killPidTree(runtime.pid, true);
   }
 });

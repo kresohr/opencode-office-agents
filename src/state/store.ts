@@ -1226,6 +1226,10 @@ function handleEvent(event: EventEnvelope<Record<string, unknown>>) {
       }
       break;
     }
+    case 'catalog.updated': {
+      void loadProject(ws, true);
+      break;
+    }
     default:
       break;
   }

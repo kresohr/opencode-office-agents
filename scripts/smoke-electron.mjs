@@ -59,6 +59,7 @@ const child = spawn(electronBin, ['.'], {
   cwd: root,
   env: {
     ...process.env,
+    OFFICE_KEEP_SERVERS: '0',
     OFFICE_WORKSPACE: root,
     OPENCODE_SERVER_PASSWORD: smokePassword,
     ELECTRON_ENABLE_LOGGING: '1',
