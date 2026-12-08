@@ -346,6 +346,12 @@ async function persistWorkspace(): Promise<void> {
       if (!runtime.serverUrl || !runtime.serverPort) continue;
       runtimes.push({ workspace: runtime.workspace, url: runtime.serverUrl, port: runtime.serverPort, pid: runtime.pid ?? runtime.child?.pid, api: runtime.api, version: runtime.version });
     }
+    // Keep runtimes loaded from disk that have not been adopted yet; startup
+    // must not erase the detached servers it is about to reconnect to.
+    const seen = new Set(runtimes.map((runtime) => runtime.workspace));
+    for (const persisted of persistedRuntimes.values()) {
+      if (!seen.has(persisted.workspace)) runtimes.push(persisted);
+    }
     await fs.writeFile(stateFile(), JSON.stringify({ workspace: activeWorkspace, recents: recentWorkspaces, projects: openWorkspaces, serverPassword: authPassword, runtimes }, null, 2), 'utf8');
     await fs.chmod(stateFile(), 0o600).catch(() => {});
   } catch (err) {
@@ -591,6 +597,7 @@ async function adoptProject(runtime: ProjectRuntime, persisted: PersistedRuntime
   const gen = runtime.generation;
   connectEvents(runtime, gen);
   broadcastState();
+  await persistWorkspace();
   return true;
 }
 
