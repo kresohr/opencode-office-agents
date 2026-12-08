@@ -167,6 +167,21 @@ textarea {
   -webkit-app-region: no-drag;
 }
 
+/* Slim draggable strip shown in place of the top bar while the terminal is
+   maximized. It keeps a macOS drag region (and clear space for the window
+   traffic lights) without pushing the top bar's content into the layout. */
+.os-drag-strip {
+  display: none;
+  flex: none;
+  height: 30px;
+  -webkit-app-region: drag;
+  background: var(--os-bg);
+}
+
+.os-drag-strip > * {
+  -webkit-app-region: no-drag;
+}
+
 .os-topbar-left {
   display: flex;
   align-items: center;
@@ -2167,13 +2182,15 @@ textarea {
 }
 
 .os-terminal.is-maximized {
-  position: fixed;
-  inset: 12px;
-  z-index: 95;
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: 1;
   height: auto;
   max-height: none;
+  min-height: 0;
   border-radius: var(--os-radius);
-  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--os-shadow);
 }
 
 .os-terminal-resize {
@@ -2492,6 +2509,31 @@ textarea {
 
 .os-terminal-abort:hover {
   background: rgba(240, 120, 124, 0.16);
+}
+
+/* --------------------------- maximized layout --------------------------- */
+
+/* While a terminal is maximized, drop the app chrome around it: hide the top
+   bar and the room/files content, swap in the slim drag strip, and let the
+   dock grow in flow. The composer is a flex:none sibling above the dock, so it
+   stays pinned at the top of .os-main while the terminal fills the rest. */
+.os-shell:has(.os-terminal.is-maximized) .os-topbar {
+  display: none;
+}
+
+.os-shell:has(.os-terminal.is-maximized) .os-drag-strip {
+  display: block;
+}
+
+.os-shell:has(.os-terminal.is-maximized) .os-room,
+.os-shell:has(.os-terminal.is-maximized) .os-files,
+.os-shell:has(.os-terminal.is-maximized) .os-editor {
+  display: none;
+}
+
+.os-shell:has(.os-terminal.is-maximized) .os-dock {
+  flex: 1;
+  min-height: 0;
 }
 
 /* ------------------------------- transcript ----------------------------- */

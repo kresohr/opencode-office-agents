@@ -397,11 +397,17 @@ test.describe('dock and tabs', () => {
     const maximize = pane.getByTestId('terminal-maximize');
     await maximize.click();
     await expect(maximize).toHaveAttribute('aria-pressed', 'true');
+    // Maximized fills the remaining .os-main in flow: the top bar and room are
+    // hidden while the composer stays pinned above the growing terminal.
+    await expect(page.locator('.os-topbar')).toBeHidden();
+    await expect(page.locator('.os-room')).toBeHidden();
     await expect
-      .poll(async () => (await pane.boundingBox())?.width ?? 0)
-      .toBeGreaterThan(initialBox!.width);
+      .poll(async () => (await pane.boundingBox())?.height ?? 0)
+      .toBeGreaterThan(initialBox!.height);
     await maximize.click();
     await expect(maximize).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('.os-topbar')).toBeVisible();
+    await expect(page.locator('.os-room')).toBeVisible();
 
     // Drag the resize handle upward and verify the panel grows.
     const heightBeforeResize = (await pane.boundingBox())?.height ?? 0;

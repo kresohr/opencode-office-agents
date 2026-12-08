@@ -238,6 +238,7 @@ export default function App() {
 
   return (
     <div className="os-shell">
+      <div className="os-drag-strip" aria-hidden="true" />
       <TopBar onOpenConfig={openConfig} />
 
       <div className="os-body">
