@@ -35,7 +35,8 @@ export type IconName =
   | 'refresh'
   | 'copy'
   | 'pencil'
-  | 'at-sign';
+  | 'at-sign'
+  | 'branch';
 
 const PATHS: Record<IconName, ReactNode> = {
   room: (
@@ -180,6 +181,15 @@ const PATHS: Record<IconName, ReactNode> = {
     <>
       <circle cx="12" cy="12" r="4" />
       <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
+    </>
+  ),
+  branch: (
+    <>
+      <circle cx="6" cy="5" r="2.5" />
+      <circle cx="6" cy="19" r="2.5" />
+      <circle cx="18" cy="8" r="2.5" />
+      <path d="M6 7.5v9" />
+      <path d="M18 10.5c0 3.5-4 4.5-9 5" />
     </>
   ),
 };

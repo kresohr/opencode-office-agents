@@ -277,6 +277,13 @@ textarea {
   color: var(--os-text-dim);
 }
 
+.os-branch-chip b {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .os-topbar-right {
   margin-left: auto;
   display: flex;

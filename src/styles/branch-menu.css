@@ -1,0 +1,502 @@
+/* ============================================================
+   Branch menu — retro dropdown anchored under the topbar chip.
+
+   The base rules mirror workspace-menu.css (theme.css palette,
+   bevels and fonts). The `.os-shell` block below re-skins the same
+   markup to sit calmly in the modern shell chrome, exactly like the
+   workspace-menu overrides in shell.css.
+   ============================================================ */
+
+.os-branch-wrap {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+
+/* ------------------------------ chip button ----------------------------- */
+
+.os-branch-chip-btn {
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.os-branch-chip-btn:hover,
+.os-branch-chip-btn[aria-expanded='true'] {
+  background: var(--os-amber-soft, rgba(240, 180, 94, 0.11));
+  border-color: var(--os-amber-line, rgba(240, 180, 94, 0.3));
+  color: var(--os-text, #e6e8ec);
+}
+
+.os-branch-chip-btn:hover b,
+.os-branch-chip-btn[aria-expanded='true'] b {
+  color: var(--os-text, #e6e8ec);
+}
+
+.os-branch-chip-btn[aria-expanded='true'] {
+  color: var(--os-amber-bright, #ffc978);
+}
+
+.os-branch-chevron {
+  flex: none;
+  opacity: 0.55;
+  transition: opacity 0.14s, transform 0.14s;
+}
+
+.os-branch-chip-btn:hover .os-branch-chevron,
+.os-branch-chip-btn[aria-expanded='true'] .os-branch-chevron {
+  opacity: 1;
+}
+
+.os-branch-chip-btn[aria-expanded='true'] .os-branch-chevron {
+  transform: rotate(180deg);
+}
+
+/* --------------------------- panel (retro) ------------------------------ */
+
+.branch-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 55; /* above the office, below full modals (ConfigModal is 60) */
+  width: min(340px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: 380px;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  -webkit-app-region: no-drag;
+  animation: branch-menu-pop 120ms steps(2) both;
+}
+
+.branch-menu:focus {
+  outline: none;
+}
+
+@keyframes branch-menu-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ------------------------------- titlebar ------------------------------- */
+
+.branch-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  background: linear-gradient(180deg, var(--wood-light), var(--wood-dark));
+  color: var(--paper);
+  border-bottom: var(--border) solid var(--slate-900);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.16);
+}
+
+.branch-menu-title {
+  font-size: 9px;
+  color: var(--paper);
+  letter-spacing: 0.06em;
+  text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.6);
+}
+
+.branch-menu-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px 4px;
+  font-size: 7px;
+  letter-spacing: 0.08em;
+  color: var(--amber);
+  background: var(--slate-800);
+  border-bottom: 1px dashed #2c3140;
+  text-transform: uppercase;
+}
+
+.branch-menu-cap {
+  flex: 0 0 auto;
+  font-size: 7px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* --------------------------------- list --------------------------------- */
+
+.branch-menu-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.branch-menu-empty {
+  padding: 16px 10px;
+  text-align: center;
+}
+
+.branch-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  background: transparent;
+  border: 2px solid transparent;
+  color: var(--paper);
+  font-family: var(--font-mono);
+  font-size: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.branch-item:hover,
+.branch-item.is-active {
+  background: #2f4a8a;
+  border-color: #000;
+  color: #fff;
+}
+
+.branch-item[aria-current='true'] {
+  background: rgba(124, 255, 155, 0.1);
+  border-color: rgba(124, 255, 155, 0.45);
+  cursor: default;
+}
+
+.branch-item[aria-current='true']:hover {
+  background: rgba(124, 255, 155, 0.14);
+  border-color: rgba(124, 255, 155, 0.55);
+}
+
+.branch-item:focus-visible {
+  outline: 3px solid var(--cyan);
+  outline-offset: -3px;
+}
+
+.branch-item-icon {
+  flex: 0 0 auto;
+  opacity: 0.65;
+}
+
+.branch-item:hover .branch-item-icon,
+.branch-item.is-active .branch-item-icon,
+.branch-item[aria-current='true'] .branch-item-icon {
+  opacity: 1;
+}
+
+.branch-item-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  letter-spacing: 0.01em;
+}
+
+.branch-current-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  background: var(--slate-900);
+  color: var(--green);
+  border: 1px solid var(--green-dim);
+  font-family: var(--font-pixel);
+  font-size: 6px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.branch-pending {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--amber);
+  font-family: var(--font-pixel);
+  font-size: 8px;
+  line-height: 1;
+  animation: branch-pending-blink 0.7s steps(2) infinite;
+}
+
+@keyframes branch-pending-blink {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* -------------------------------- errors -------------------------------- */
+
+.branch-menu-error,
+.branch-menu-loaderr {
+  color: var(--red);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 1.25;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.branch-menu-loaderr {
+  text-align: center;
+  padding: 16px 12px;
+}
+
+.branch-menu-error {
+  padding: 7px 10px;
+  background: rgba(255, 95, 86, 0.08);
+  border-top: 1px dashed var(--red);
+}
+
+/* ----------------------------- new branch ------------------------------- */
+
+.branch-new {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  background: var(--slate-700);
+  border-top: var(--border) solid var(--slate-900);
+  box-shadow: inset 2px 2px 0 rgba(255, 255, 255, 0.08);
+}
+
+.branch-new-label {
+  font-family: var(--font-pixel);
+  font-size: 7px;
+  letter-spacing: 0.06em;
+  color: var(--amber);
+  text-transform: uppercase;
+}
+
+.branch-new-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.branch-new-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 16px;
+}
+
+.branch-new-create {
+  flex: 0 0 auto;
+  padding: 6px 9px;
+  font-size: 8px;
+}
+
+/* ============================================================
+   Modern shell chrome (mirrors shell.css workspace-menu block)
+   ============================================================ */
+
+.os-shell .branch-menu {
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(320px, calc(100vw - 32px));
+  max-height: 360px;
+  border-radius: 10px;
+  background: var(--os-surface);
+  border: 1px solid var(--os-line-strong);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+  animation: branch-menu-in 120ms ease-out both;
+  z-index: 75;
+}
+
+@keyframes branch-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.os-shell .branch-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  background: #171a20;
+  border-bottom: 1px solid var(--os-line);
+  color: var(--os-text-dim);
+  box-shadow: none;
+}
+
+.os-shell .branch-menu-title {
+  font-family: var(--os-sans);
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  color: var(--os-muted);
+  text-shadow: none;
+}
+
+.os-shell .branch-menu-subhead {
+  padding: 8px 10px 6px;
+  font-family: var(--os-sans);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--os-faint);
+  background: transparent;
+  border-bottom: 1px solid var(--os-line);
+}
+
+.os-shell .branch-menu-cap {
+  font-family: var(--os-sans);
+  font-size: 8.5px;
+  letter-spacing: 0.03em;
+  color: var(--os-faint);
+}
+
+.os-shell .branch-menu-list {
+  padding: 5px;
+  gap: 1px;
+}
+
+.os-shell .branch-menu-empty {
+  padding: 18px 10px;
+  font-family: var(--os-sans);
+  font-size: 11px;
+  color: var(--os-faint);
+}
+
+.os-shell .branch-item {
+  font-family: var(--os-sans);
+  font-size: 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 7px 8px;
+  color: var(--os-text-dim);
+  gap: 8px;
+}
+
+.os-shell .branch-item:hover,
+.os-shell .branch-item.is-active {
+  background: var(--os-raised);
+  border-color: var(--os-line-strong);
+  color: var(--os-text);
+}
+
+.os-shell .branch-item[aria-current='true'] {
+  background: var(--os-amber-soft);
+  border-color: var(--os-amber-line);
+  cursor: default;
+}
+
+.os-shell .branch-item[aria-current='true']:hover {
+  background: var(--os-amber-soft);
+  border-color: var(--os-amber-line);
+}
+
+.os-shell .branch-item-name {
+  font-size: 11px;
+  font-weight: 560;
+  letter-spacing: 0;
+}
+
+.os-shell .branch-current-badge {
+  font-family: var(--os-sans);
+  font-size: 8px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(95, 211, 154, 0.25);
+  background: var(--os-green-soft);
+  color: var(--os-green);
+}
+
+.os-shell .branch-pending {
+  font-family: var(--os-sans);
+  font-size: 11px;
+  color: var(--os-amber);
+}
+
+.os-shell .branch-menu-error {
+  font-family: var(--os-sans);
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 7px 10px;
+  background: var(--os-red-soft);
+  border-top: 1px solid rgba(240, 120, 124, 0.2);
+  color: var(--os-red);
+}
+
+.os-shell .branch-menu-loaderr {
+  font-family: var(--os-sans);
+  font-size: 11px;
+  color: var(--os-red);
+}
+
+.os-shell .branch-new {
+  padding: 9px 10px 10px;
+  gap: 6px;
+  background: #171a20;
+  border-top: 1px solid var(--os-line);
+  box-shadow: none;
+}
+
+.os-shell .branch-new-label {
+  font-family: var(--os-sans);
+  font-size: 8.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  color: var(--os-faint);
+}
+
+.os-shell .branch-new-input {
+  font-family: var(--os-mono);
+  font-size: 11px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--os-deep);
+  border: 1px solid var(--os-line);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.02) inset;
+}
+
+.os-shell .branch-new-input:focus {
+  border-color: var(--os-amber-line);
+  box-shadow: 0 0 0 3px rgba(240, 180, 94, 0.07);
+}
+
+.os-shell .branch-new .branch-new-create {
+  height: 30px;
+  flex: 0 0 auto;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 0, 0, 0.16);
+  background: linear-gradient(180deg, #f6c579, #e8a84e);
+  color: #261a07;
+  font-family: var(--os-sans);
+  font-size: 10.5px;
+  font-weight: 680;
+  letter-spacing: 0;
+  text-transform: none;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.35) inset, 0 4px 12px rgba(232, 168, 78, 0.14);
+}
+
+.os-shell .branch-new .branch-new-create:hover:not(:disabled) {
+  background: linear-gradient(180deg, #f6c579, #e8a84e);
+  color: #261a07;
+  filter: brightness(1.04);
+}
+
+.os-shell .branch-new .branch-new-create:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: none;
+}
