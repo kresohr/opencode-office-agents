@@ -28,12 +28,14 @@ interface ProbeResult {
 }
 
 function probe(command: string, args: string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<ProbeResult> {
-  const executable = platform === 'win32' ? `${command}.cmd` : command;
+  // On Windows, npm/opencode are usually .cmd shims; invoking them directly
+  // raises EINVAL, so let cmd.exe resolve the command through PATHEXT.
+  const useShell = platform === 'win32';
   return new Promise((resolve) => {
     execFile(
-      executable,
+      command,
       args,
-      { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, env, windowsHide: true },
+      { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, env, windowsHide: true, shell: useShell },
       (error, stdout) => {
         if (error) {
           const code = (error as NodeJS.ErrnoException).code;
