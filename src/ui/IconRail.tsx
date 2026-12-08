@@ -1,6 +1,6 @@
 import { Icon, type IconName } from './Icon';
 
-export type RailView = 'room' | 'sessions' | 'agents' | 'files' | 'settings';
+export type RailView = 'room' | 'sessions' | 'agents' | 'files' | 'skills' | 'settings';
 
 interface Props {
   active: RailView;
@@ -12,6 +12,7 @@ const PRIMARY: Array<{ id: RailView; label: string; icon: IconName }> = [
   { id: 'sessions', label: 'Sessions', icon: 'sessions' },
   { id: 'agents', label: 'Agents', icon: 'agents' },
   { id: 'files', label: 'Files', icon: 'files' },
+  { id: 'skills', label: 'Skills', icon: 'sparkles' },
 ];
 
 export function IconRail({ active, onSelect }: Props) {

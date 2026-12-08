@@ -1,0 +1,134 @@
+/* ============================================================
+   Skills panel — reuses the FilesPanel shell (.os-files*) from
+   shell.css for the frame, header, toolbar and states. This file
+   adds the skill cards and a few narrow-width refinements.
+   ============================================================ */
+
+.os-skills .os-files-toolbar {
+  height: auto;
+  min-height: 40px;
+  flex-wrap: wrap;
+  row-gap: 6px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.os-skills .os-files-search {
+  max-width: none;
+}
+
+.os-skills .os-files-count {
+  white-space: nowrap;
+}
+
+.os-skills-body {
+  gap: 6px;
+  padding: 8px;
+}
+
+/* -------------------------------- cards --------------------------------- */
+
+.os-skill-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--os-line);
+  background: rgba(255, 255, 255, 0.018);
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.os-skill-card:hover {
+  background: rgba(255, 255, 255, 0.032);
+  border-color: var(--os-line-strong);
+}
+
+.os-skill-icon {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: var(--os-amber);
+  background: var(--os-amber-soft);
+  border: 1px solid rgba(240, 180, 94, 0.16);
+}
+
+.os-skill-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.os-skill-name {
+  font-size: 11.5px;
+  font-weight: 620;
+  letter-spacing: -0.005em;
+  color: var(--os-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.os-skill-desc {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--os-muted);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.os-skill-location {
+  display: block;
+  max-width: 100%;
+  font-family: var(--os-mono);
+  font-size: 9px;
+  color: var(--os-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.os-skill-copy {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--os-faint);
+}
+
+.os-skill-copy:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--os-text);
+}
+
+/* Very narrow windows: let the header actions wrap instead of clipping. */
+@media (max-width: 560px) {
+  .os-skills .os-files-head {
+    height: auto;
+    min-height: 52px;
+    flex-wrap: wrap;
+    row-gap: 6px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  .os-skills .os-files-actions {
+    margin-left: 0;
+  }
+
+  .os-skills .os-files-workspace {
+    max-width: 100%;
+  }
+}

@@ -1991,6 +1991,29 @@ textarea {
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
 }
 
+/* Placement is chosen at runtime from the space above/below the composer. */
+.os-autocomplete[data-placement='up'] {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.os-autocomplete[data-placement='down'] {
+  top: calc(100% + 6px);
+  bottom: auto;
+  animation: os-autocomplete-down 120ms ease-out both;
+}
+
+@keyframes os-autocomplete-down {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .os-autocomplete-empty {
   padding: 10px;
   color: var(--os-faint);
@@ -2013,6 +2036,76 @@ textarea {
 .os-autocomplete-item:hover {
   background: var(--os-raised);
   color: var(--os-text);
+}
+
+/* ------------------------- skill autocomplete --------------------------- */
+
+.os-skill-autocomplete {
+  max-height: 280px;
+}
+
+.os-skill-autocomplete-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -4px -4px 4px;
+  padding: 6px 8px;
+  background: #171a20;
+  border-bottom: 1px solid var(--os-line);
+  color: var(--os-amber);
+  font-family: var(--os-sans);
+  font-size: 8.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.os-skill-option {
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.os-skill-option-icon {
+  margin-top: 1px;
+  flex: none;
+  color: var(--os-amber);
+  opacity: 0.85;
+}
+
+.os-skill-option-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.os-skill-option-name {
+  font-family: var(--os-mono);
+  font-size: 11px;
+  color: var(--os-text);
+}
+
+.os-skill-option-desc {
+  max-width: 100%;
+  font-family: var(--os-sans);
+  font-size: 9.5px;
+  color: var(--os-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.os-autocomplete-item.is-active .os-skill-option-desc,
+.os-autocomplete-item:hover .os-skill-option-desc {
+  color: var(--os-text-dim);
+}
+
+.os-skill-error {
+  color: var(--os-red);
 }
 
 .os-attachments {

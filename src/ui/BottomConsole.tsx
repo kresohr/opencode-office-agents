@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore, type Attachment, type Variant } from '../state/store';
-import { apiGet } from '../lib/office';
+import { apiGet, listSkills, type SkillInfo } from '../lib/office';
 import { onComposerInsert } from '../lib/composer';
 import { SessionHistory } from './SessionHistory';
 import { Icon } from './Icon';
@@ -78,8 +78,28 @@ export function BottomConsole() {
   const [atStart, setAtStart] = useState(0);
   const [hits, setHits] = useState<FileHit[]>([]);
   const [hitIdx, setHitIdx] = useState(0);
+
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [skillQuery, setSkillQuery] = useState('');
+  const [skillStart, setSkillStart] = useState(0);
+  const [skillHits, setSkillHits] = useState<SkillInfo[]>([]);
+  const [skillIdx, setSkillIdx] = useState(0);
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [skillsError, setSkillsError] = useState<string | null>(null);
+  const skillCacheRef = useRef<Record<string, SkillInfo[]>>({});
+  const skillRequestRef = useRef<Record<string, boolean>>({});
+  const activeWorkspaceRef = useRef(activeWorkspace);
+  activeWorkspaceRef.current = activeWorkspace;
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const inputWrapRef = useRef<HTMLDivElement | null>(null);
+  const fileMenuRef = useRef<HTMLDivElement | null>(null);
+  const skillMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Runtime vertical placement for the @ / slash menus (mirrors SessionHistory).
+  const [autoPlacement, setAutoPlacement] = useState<'up' | 'down'>('up');
+  const [autoMaxHeight, setAutoMaxHeight] = useState<number | null>(null);
 
   useEffect(
     () =>
@@ -101,6 +121,15 @@ export function BottomConsole() {
   useEffect(() => {
     setAtOpen(false);
     setHits([]);
+    setSkillsOpen(false);
+    setSkillQuery('');
+    setSkillHits([]);
+    setSkillsError(null);
+    setSkillsLoading(false);
+    setSkillIdx(0);
+    // The skill list is per-project; drop the cache so a new project refetches.
+    skillCacheRef.current = {};
+    skillRequestRef.current = {};
   }, [activeWorkspace]);
 
   useEffect(() => {
@@ -197,16 +226,124 @@ export function BottomConsole() {
     };
   }, [atOpen, atQuery]);
 
-  const detectAt = (value: string, caret: number) => {
-    const before = value.slice(0, caret);
-    const match = before.match(/(?:^|\s)@([^\s@]*)$/);
-    if (!match) {
-      setAtOpen(false);
+  // Skill invocation search (/): lazily load once per workspace, then reuse.
+  const skillMatches = useMemo(() => {
+    const q = skillQuery.trim().toLowerCase();
+    if (!q) return skillHits;
+    return skillHits.filter(
+      (skill) =>
+        skill.name.toLowerCase().includes(q) ||
+        (skill.description ?? '').toLowerCase().includes(q),
+    );
+  }, [skillHits, skillQuery]);
+
+  // Keep the @ / slash menu on screen: default upward for the docked composer,
+  // flip below the input when a maximized terminal leaves no room above, and
+  // cap the height to the available space. Re-measured on resize and content change.
+  useLayoutEffect(() => {
+    if (!atOpen && !skillsOpen) {
+      setAutoPlacement('up');
+      setAutoMaxHeight(null);
       return;
     }
-    setAtOpen(true);
-    setAtQuery(match[1]);
-    setAtStart(before.length - match[1].length - 1);
+
+    const measure = () => {
+      const wrap = inputWrapRef.current;
+      const menu = skillsOpen ? skillMenuRef.current : fileMenuRef.current;
+      if (!wrap || !menu) return;
+
+      const trigger = wrap.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
+      const viewportH = window.innerHeight || document.documentElement.clientHeight || 0;
+      const gap = 6; // matches .os-autocomplete bottom offset
+      const margin = 8; // breathing room from the viewport edge
+
+      const spaceAbove = trigger.top - gap - margin;
+      const spaceBelow = viewportH - trigger.bottom - gap - margin;
+
+      // Preserve the existing caps: 280px for skills, 240px for the file menu.
+      const desiredMax = skillsOpen ? 280 : 240;
+      const naturalHeight = Math.max(menuRect.height, menu.scrollHeight || 0) || desiredMax;
+      const needed = Math.min(desiredMax, naturalHeight);
+
+      const fitsAbove = needed <= spaceAbove;
+      const placeDown = !fitsAbove && spaceBelow > spaceAbove;
+      const available = Math.max(0, placeDown ? spaceBelow : spaceAbove);
+
+      setAutoPlacement(placeDown ? 'down' : 'up');
+      // Never let the menu extend past the viewport.
+      setAutoMaxHeight(Math.max(0, Math.min(desiredMax, available)));
+    };
+
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [atOpen, skillsOpen, hits.length, skillHits.length, skillQuery, skillsLoading, skillsError]);
+
+  const loadSkills = (ws: string) => {
+    if (!ws) {
+      setSkillHits([]);
+      setSkillsLoading(false);
+      setSkillsError(null);
+      return;
+    }
+    const cached = skillCacheRef.current[ws];
+    if (cached) {
+      setSkillHits(cached);
+      setSkillsLoading(false);
+      setSkillsError(null);
+      return;
+    }
+    if (skillRequestRef.current[ws]) return; // already fetching
+    skillRequestRef.current[ws] = true;
+    setSkillsLoading(true);
+    setSkillsError(null);
+    listSkills(ws)
+      .then((rows) => {
+        skillCacheRef.current[ws] = rows;
+        if (activeWorkspaceRef.current !== ws) return;
+        setSkillHits(rows);
+      })
+      .catch((err: unknown) => {
+        if (activeWorkspaceRef.current !== ws) return;
+        setSkillHits([]);
+        setSkillsError(err instanceof Error ? err.message : 'Could not load skills');
+      })
+      .finally(() => {
+        skillRequestRef.current[ws] = false;
+        if (activeWorkspaceRef.current === ws) setSkillsLoading(false);
+      });
+  };
+
+  const detectAt = (value: string, caret: number) => {
+    const before = value.slice(0, caret);
+
+    // @-file search wins for an @-token; the two menus stay mutually exclusive.
+    const atMatch = before.match(/(?:^|\s)@([^\s@]*)$/);
+    if (atMatch) {
+      setSkillsOpen(false);
+      setAtOpen(true);
+      setAtQuery(atMatch[1]);
+      setAtStart(before.length - atMatch[1].length - 1);
+      return;
+    }
+
+    // Skill invocation: a slash at the start of a token, with no whitespace
+    // after it. Slashes mid-token (src/foo, https://…) are rejected because
+    // they do not follow whitespace or the start of the message.
+    const slashMatch = before.match(/(?:^|\s)\/([^\s/]*)$/);
+    if (slashMatch) {
+      setAtOpen(false);
+      setSkillsOpen(true);
+      setSkillQuery(slashMatch[1]);
+      setSkillStart(before.length - slashMatch[1].length - 1);
+      setSkillIdx(0);
+      loadSkills(activeWorkspace);
+      return;
+    }
+
+    setAtOpen(false);
+    setSkillsOpen(false);
   };
 
   const onChange = (value: string) => {
@@ -223,6 +360,23 @@ export function BottomConsole() {
     const next = before + inserted + after;
     updateComposerDraft({ text: next });
     setAtOpen(false);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      const pos = before.length + inserted.length;
+      el.focus();
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const selectSkill = (skill: SkillInfo) => {
+    const caret = textareaRef.current?.selectionStart ?? text.length;
+    const before = text.slice(0, skillStart);
+    const after = text.slice(caret);
+    const inserted = `/${skill.name} `;
+    const next = before + inserted + after;
+    updateComposerDraft({ text: next });
+    setSkillsOpen(false);
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
@@ -316,10 +470,33 @@ export function BottomConsole() {
     const outgoing = attachments;
     updateComposerDraft({ text: '', attachments: [] });
     setAtOpen(false);
+    setSkillsOpen(false);
     await sendPrompt(value, outgoing);
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (skillsOpen) {
+      if (e.key === 'ArrowDown' && skillMatches.length > 0) {
+        e.preventDefault();
+        setSkillIdx((i) => (i + 1) % skillMatches.length);
+        return;
+      }
+      if (e.key === 'ArrowUp' && skillMatches.length > 0) {
+        e.preventDefault();
+        setSkillIdx((i) => (i - 1 + skillMatches.length) % skillMatches.length);
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && skillMatches.length > 0) {
+        e.preventDefault();
+        selectSkill(skillMatches[skillIdx] ?? skillMatches[0]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSkillsOpen(false);
+        return;
+      }
+    }
     if (atOpen && hits.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -453,14 +630,18 @@ export function BottomConsole() {
 
       <div className="os-composer-row">
         <div
+          ref={inputWrapRef}
           className="os-composer-input-wrap"
           onDragOver={onDragOverFiles}
           onDrop={onDropFiles}
         >
           {atOpen && (
             <div
+              ref={fileMenuRef}
               className="os-autocomplete"
               data-testid="file-autocomplete"
+              data-placement={autoPlacement}
+              style={autoMaxHeight != null ? { maxHeight: autoMaxHeight } : undefined}
               role="listbox"
               aria-label="File suggestions"
             >
@@ -482,6 +663,52 @@ export function BottomConsole() {
               ))}
             </div>
           )}
+          {skillsOpen && (
+            <div
+              ref={skillMenuRef}
+              className="os-autocomplete os-skill-autocomplete"
+              data-testid="skill-autocomplete"
+              data-placement={autoPlacement}
+              style={autoMaxHeight != null ? { maxHeight: autoMaxHeight } : undefined}
+              role="listbox"
+              aria-label="Skill suggestions"
+            >
+              <div className="os-skill-autocomplete-head" role="presentation" aria-hidden="true">
+                <Icon name="sparkles" size={11} />
+                <span>Skills</span>
+              </div>
+              {skillsLoading ? (
+                <div className="os-autocomplete-empty">Loading skills…</div>
+              ) : skillsError ? (
+                <div className="os-autocomplete-empty os-skill-error">{skillsError}</div>
+              ) : skillMatches.length === 0 ? (
+                <div className="os-autocomplete-empty">No skills found</div>
+              ) : (
+                skillMatches.map((skill, i) => (
+                  <button
+                    type="button"
+                    key={skill.name}
+                    role="option"
+                    aria-selected={i === skillIdx}
+                    className={`os-autocomplete-item os-skill-option${i === skillIdx ? ' is-active' : ''}`}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      selectSkill(skill);
+                    }}
+                    onMouseEnter={() => setSkillIdx(i)}
+                  >
+                    <Icon name="sparkles" size={12} className="os-skill-option-icon" />
+                    <span className="os-skill-option-main">
+                      <span className="os-skill-option-name">{skill.name}</span>
+                      {skill.description && (
+                        <span className="os-skill-option-desc">{skill.description}</span>
+                      )}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
           <textarea
             ref={textareaRef}
             className="os-composer-input"
@@ -501,7 +728,12 @@ export function BottomConsole() {
             onDragOver={onDragOverFiles}
             onDrop={onDropFiles}
             onClick={(e) => detectAt(e.currentTarget.value, e.currentTarget.selectionStart)}
-            onBlur={() => setTimeout(() => setAtOpen(false), 120)}
+            onBlur={() =>
+              setTimeout(() => {
+                setAtOpen(false);
+                setSkillsOpen(false);
+              }, 120)
+            }
           />
         </div>
 
