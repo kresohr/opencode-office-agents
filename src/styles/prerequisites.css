@@ -1,0 +1,279 @@
+/* ============================================================
+   OpenCode Office OS — system check (prerequisites) dialog
+   Reuses the modal frame/title bar from theme.css, then layers
+   the modern shell tokens on top, like ConfigModal does.
+   ============================================================ */
+
+.prereq-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(30, 36, 48, 0.5), transparent 60%),
+    rgba(5, 7, 9, 0.62);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: prereq-fade-in 140ms ease-out both;
+}
+
+.prereq-frame {
+  position: relative;
+  left: auto;
+  top: auto;
+  transform: none;
+  z-index: 81;
+  width: 580px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 64px);
+  animation: prereq-rise 170ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.prereq-frame:focus {
+  outline: none;
+}
+
+.prereq-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prereq-subtitle {
+  margin: 0;
+  color: var(--os-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.prereq-summary {
+  margin: -2px 0 0;
+  color: var(--os-faint);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.prereq-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prereq-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 10px 12px 10px 14px;
+  background: var(--os-raised);
+  border: 1px solid var(--os-line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.prereq-row::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--os-faint);
+}
+
+.prereq-row.is-ok::before {
+  background: var(--os-green);
+}
+
+.prereq-row.is-missing::before {
+  background: var(--os-red);
+}
+
+.prereq-status {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  border: 1px solid rgba(95, 211, 154, 0.28);
+  background: var(--os-green-soft);
+  color: var(--os-green);
+}
+
+.prereq-row.is-missing .prereq-status {
+  border-color: rgba(240, 120, 124, 0.3);
+  background: var(--os-red-soft);
+  color: var(--os-red);
+}
+
+.prereq-main {
+  min-width: 0;
+}
+
+.prereq-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.prereq-name {
+  color: var(--os-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.prereq-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--os-line);
+  font-size: 8.5px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  line-height: 1.4;
+}
+
+.prereq-badge.is-required {
+  color: var(--os-amber);
+  border-color: var(--os-amber-line);
+  background: var(--os-amber-soft);
+}
+
+.prereq-badge.is-optional {
+  color: var(--os-muted);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.prereq-version {
+  color: var(--os-faint);
+  font-family: var(--os-mono);
+  font-size: 10px;
+  letter-spacing: 0.01em;
+}
+
+.prereq-detail {
+  margin: 3px 0 0;
+  color: var(--os-text-dim);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.prereq-install {
+  align-self: center;
+  white-space: nowrap;
+  padding: 5px 9px;
+  font-size: 10.5px;
+}
+
+.prereq-loading,
+.prereq-checking {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 14px 4px;
+  color: var(--os-muted);
+  font-size: 11.5px;
+}
+
+.prereq-checking {
+  padding: 2px 2px 0;
+}
+
+.prereq-spinner {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--os-line-strong);
+  border-top-color: var(--os-amber);
+  animation: prereq-spin 700ms linear infinite;
+}
+
+.prereq-warning,
+.prereq-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(240, 120, 124, 0.3);
+  background: var(--os-red-soft);
+  color: #f3a3a6;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.prereq-error {
+  border-color: rgba(240, 120, 124, 0.45);
+}
+
+.prereq-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--os-line);
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.prereq-actions .spacer {
+  flex: 1;
+}
+
+.prereq-actions-note {
+  color: var(--os-faint);
+  font-size: 10px;
+}
+
+.os-shell .os-system-check-btn {
+  width: 26px;
+  flex: none;
+  justify-content: center;
+  padding: 0;
+}
+
+@keyframes prereq-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes prereq-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes prereq-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prereq-backdrop,
+  .prereq-frame,
+  .prereq-spinner {
+    animation: none;
+  }
+}

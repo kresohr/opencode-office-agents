@@ -1,0 +1,264 @@
+/* ============================================================
+   OpenCode Office OS — orchestration plugin status + install dialog
+   Small status chips for the Sub-agents dialog, plus the nested
+   install-instructions window.
+   ============================================================ */
+
+/* ---------------------------- status strip ------------------------------ */
+
+.plugin-status-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--os-line);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.plugin-status-strip-title {
+  color: var(--os-faint);
+  font-family: var(--os-sans);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.plugin-status-items {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plugin-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 7px;
+  border: 1px solid var(--os-line);
+  border-radius: 999px;
+  background: var(--os-raised);
+  color: var(--os-text-dim);
+  font-family: var(--os-sans);
+  font-size: 10px;
+  line-height: 1.3;
+}
+
+span.plugin-status {
+  cursor: default;
+}
+
+button.plugin-status {
+  cursor: pointer;
+  font-weight: inherit;
+  text-align: left;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+button.plugin-status:hover {
+  border-color: rgba(240, 120, 124, 0.45);
+  background: var(--os-red-soft);
+  color: #f3a3a6;
+}
+
+button.plugin-status:focus-visible {
+  outline: 2px solid var(--os-amber);
+  outline-offset: 2px;
+}
+
+.plugin-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--os-faint);
+}
+
+.plugin-status.is-installed .plugin-dot {
+  background: var(--os-green);
+  box-shadow: 0 0 6px rgba(95, 211, 154, 0.7);
+}
+
+.plugin-status.is-missing .plugin-dot,
+.plugin-status.is-error .plugin-dot {
+  background: var(--os-red);
+  box-shadow: 0 0 5px rgba(240, 120, 124, 0.5);
+}
+
+.plugin-status.is-checking .plugin-dot {
+  background: var(--os-muted);
+  animation: plugin-dot-pulse 1.1s ease-in-out infinite;
+}
+
+.plugin-status-label {
+  font-weight: 600;
+  color: var(--os-text);
+}
+
+.plugin-status.is-missing .plugin-status-label,
+.plugin-status.is-error .plugin-status-label {
+  color: #f3a3a6;
+}
+
+.plugin-status-version {
+  color: var(--os-faint);
+  font-family: var(--os-mono);
+  font-size: 9px;
+  letter-spacing: 0.01em;
+}
+
+/* ------------------------- install instructions ------------------------- */
+
+.plugin-install-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(30, 36, 48, 0.45), transparent 60%),
+    rgba(5, 7, 9, 0.6);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  animation: plugin-install-fade 130ms ease-out both;
+}
+
+.plugin-install-frame {
+  position: relative;
+  left: auto;
+  top: auto;
+  transform: none;
+  z-index: 96;
+  width: 480px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 64px);
+  animation: plugin-install-rise 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.plugin-install-frame:focus {
+  outline: none;
+}
+
+.plugin-install-body {
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+  min-height: 0;
+}
+
+.plugin-install-lead {
+  margin: 0;
+  color: var(--os-text);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.plugin-install-text {
+  margin: 0;
+  color: var(--os-text-dim);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.plugin-install-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--os-text-dim);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.plugin-install-steps li::marker {
+  color: var(--os-amber);
+}
+
+.plugin-install-repo {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--os-line);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.plugin-install-url {
+  color: var(--os-amber);
+  font-family: var(--os-mono);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.plugin-install-error {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(240, 120, 124, 0.45);
+  border-radius: 8px;
+  background: var(--os-red-soft);
+  color: #f3a3a6;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.plugin-install-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--os-line);
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.plugin-install-actions .spacer {
+  flex: 1;
+}
+
+@keyframes plugin-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes plugin-install-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes plugin-install-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plugin-status.is-checking .plugin-dot,
+  .plugin-install-backdrop,
+  .plugin-install-frame {
+    animation: none;
+  }
+}

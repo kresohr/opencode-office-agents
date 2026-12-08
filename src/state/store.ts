@@ -27,6 +27,7 @@ import {
   rejectQuestion,
   request,
   restartServer,
+  showNotification,
 } from '../lib/office';
 import { normalizeWorkspacePath, sessionInWorkspace } from '../lib/format';
 
@@ -371,6 +372,39 @@ function readSessionStatus(props: Record<string, unknown>): string | null {
     if (typeof record.status === 'string') return record.status;
   }
   return null;
+}
+
+/** Last path segment of a workspace path, used in notification bodies. */
+function workspaceBasename(ws: string): string {
+  const parts = ws.split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) ?? ws;
+}
+
+/**
+ * Fire a native notification when a root session finishes a real busy→idle
+ * transition. Skips when notifications are disabled, for subagent/archived
+ * sessions, and when the user is already looking at the finished session.
+ */
+function notifySessionFinished(ws: string, id: string, failed = false): void {
+  const state = useStore.getState();
+  if (state.office?.notifications?.enabled === false) return;
+  const session =
+    state.projectViews[ws]?.sessions.find((item) => item.id === id) ??
+    state.sessions.find((item) => item.id === id);
+  if (!session) return;
+  if (session.parentID || session.time?.archived) return;
+
+  const viewing =
+    currentWorkspace(state) === ws &&
+    state.selectedSession === id &&
+    typeof document !== 'undefined' &&
+    document.hasFocus();
+  if (viewing) return;
+
+  const label = session.title || session.agent || 'Session';
+  const title = failed ? 'Task failed' : 'Task complete';
+  const body = `${label} · ${workspaceBasename(ws)}`;
+  void showNotification({ title, body, workspace: ws, sessionID: id }).catch(() => {});
 }
 
 /** Whether an incoming part update implies the agent is actively generating. */
@@ -1201,7 +1235,9 @@ function handleEvent(event: EventEnvelope<Record<string, unknown>>) {
     case 'session.idle': {
       const id = (props.sessionID as string) ?? ((props.info as OpencodeSession)?.id as string);
       if (id) {
+        const wasBusy = Boolean(store.busySessions[id]);
         store.setSessionBusy(id, false);
+        if (wasBusy) notifySessionFinished(ws, id);
         sessionRefetchSoon(ws);
       }
       break;
@@ -1211,7 +1247,11 @@ function handleEvent(event: EventEnvelope<Record<string, unknown>>) {
       if (id) {
         const status = readSessionStatus(props)?.toLowerCase() ?? null;
         if (status && BUSY_STATUSES.has(status)) store.setSessionBusy(id, true);
-        else if (status && IDLE_STATUSES.has(status)) store.setSessionBusy(id, false);
+        else if (status && IDLE_STATUSES.has(status)) {
+          const wasBusy = Boolean(store.busySessions[id]);
+          store.setSessionBusy(id, false);
+          if (wasBusy) notifySessionFinished(ws, id);
+        }
         sessionRefetchSoon(ws);
       }
       break;
@@ -1219,7 +1259,9 @@ function handleEvent(event: EventEnvelope<Record<string, unknown>>) {
     case 'session.error': {
       const id = (props.sessionID as string) ?? ((props.info as OpencodeSession)?.id as string);
       if (id) {
+        const wasBusy = Boolean(store.busySessions[id]);
         store.setSessionBusy(id, false);
+        if (wasBusy) notifySessionFinished(ws, id, true);
         const err = props.error as { message?: string } | undefined;
         if (err?.message) store.pushToast(err.message, 'err');
         sessionRefetchSoon(ws);

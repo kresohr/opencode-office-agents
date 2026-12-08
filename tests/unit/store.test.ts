@@ -18,6 +18,7 @@ vi.mock('../../src/lib/office', () => ({
   setWorkspace: vi.fn(),
   readConfig: vi.fn(),
   writeConfig: vi.fn(),
+  showNotification: vi.fn(),
 }));
 
 type StoreModule = typeof import('../../src/state/store');
@@ -101,6 +102,7 @@ beforeEach(async () => {
   vi.mocked(office.request).mockResolvedValue({ ok: true, status: 204, data: null } as never);
   vi.mocked(office.replyPermission).mockResolvedValue(undefined as never);
   vi.mocked(office.listSessions).mockResolvedValue([] as never);
+  vi.mocked(office.showNotification).mockResolvedValue(true as never);
 });
 
 describe('syncOffice / workspace switching', () => {
@@ -379,6 +381,73 @@ describe('busySessions', () => {
     send({ type: 'session.error', properties: { sessionID: 'ses_a', error: { message: 'boom' } } });
     expect(store.getState().busySessions.ses_a).toBe(false);
     expect(store.getState().toast?.text).toBe('boom');
+  });
+
+  it('notifies once when a busy root session goes idle', async () => {
+    const send = await bootEvents();
+    store.setState({ sessions: [session('ses_a')] });
+
+    store.getState().setSessionBusy('ses_a', true);
+    send({ type: 'session.idle', properties: { sessionID: 'ses_a' } });
+
+    expect(office.showNotification).toHaveBeenCalledTimes(1);
+    expect(office.showNotification).toHaveBeenCalledWith({
+      title: 'Task complete',
+      body: 'ses_a · ws-a',
+      workspace: WS_A,
+      sessionID: 'ses_a',
+    });
+  });
+
+  it('does not notify for a subagent session', async () => {
+    const send = await bootEvents();
+    store.setState({ sessions: [session('ses_sub', { parentID: 'ses_a' })] });
+
+    store.getState().setSessionBusy('ses_sub', true);
+    send({ type: 'session.idle', properties: { sessionID: 'ses_sub' } });
+
+    expect(office.showNotification).not.toHaveBeenCalled();
+  });
+
+  it('does not notify when notifications are disabled', async () => {
+    const send = await bootEvents();
+    store.setState({
+      office: { ...active(WS_A), notifications: { enabled: false, sound: false } },
+      sessions: [session('ses_a')],
+    });
+
+    store.getState().setSessionBusy('ses_a', true);
+    send({ type: 'session.idle', properties: { sessionID: 'ses_a' } });
+
+    expect(office.showNotification).not.toHaveBeenCalled();
+  });
+
+  it('does not notify when the session was never busy', async () => {
+    const send = await bootEvents();
+    store.setState({ sessions: [session('ses_a')] });
+
+    send({ type: 'session.idle', properties: { sessionID: 'ses_a' } });
+
+    expect(office.showNotification).not.toHaveBeenCalled();
+  });
+
+  it('uses the failure title on session.error', async () => {
+    const send = await bootEvents();
+    store.setState({ sessions: [session('ses_a')] });
+
+    store.getState().setSessionBusy('ses_a', true);
+    send({
+      type: 'session.error',
+      properties: { sessionID: 'ses_a', error: { message: 'boom' } },
+    });
+
+    expect(office.showNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Task failed',
+        workspace: WS_A,
+        sessionID: 'ses_a',
+      }),
+    );
   });
 
   it('marks busy while streaming message parts arrive', async () => {

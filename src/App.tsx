@@ -6,20 +6,27 @@ import { SessionTerminal } from './ui/SessionTerminal';
 import { PermissionToasts } from './ui/PermissionToasts';
 import { SessionTabs } from './ui/SessionTabs';
 import { ConfigModal } from './ui/ConfigModal';
+import { PrerequisitesDialog } from './ui/PrerequisitesDialog';
 import { IconRail, type RailView } from './ui/IconRail';
 import { Sidebar, type SidebarSection } from './ui/Sidebar';
 import { RoomPanel } from './ui/RoomPanel';
 import { FilesPanel } from './ui/FilesPanel';
+import { SkillsPanel } from './ui/SkillsPanel';
 import { FileEditor } from './ui/FileEditor';
 import { AgentBubble, type AgentBubbleData, type BubbleIcon } from './ui/AgentBubble';
 import { useStore } from './state/store';
 import {
+  acknowledgePrerequisites,
+  checkPrerequisites,
+  onNotificationClick,
   openProject as openProjectBridge,
   pickWorkspace,
   setWorkspace as setWorkspaceBridge,
 } from './lib/office';
+import type { PrerequisitesReport } from './shared/types';
 import { agentLabel, newestPart, resolveModelName, sessionInWorkspace, summarizePart } from './lib/format';
 import { buildScene, sceneSessionIds } from './lib/scene';
+import './styles/prerequisites.css';
 
 /** Actions the multi-project store lane is adding; read them defensively. */
 interface MultiProjectActions {
@@ -63,9 +70,14 @@ export default function App() {
   const openProjectAction = useStore((s) => (s as unknown as MultiProjectActions).openProject);
 
   const [configOpen, setConfigOpen] = useState(false);
+  const [prereqReport, setPrereqReport] = useState<PrerequisitesReport | null>(null);
+  const [prereqOpen, setPrereqOpen] = useState(false);
+  const [prereqError, setPrereqError] = useState('');
+  const prereqCheckStarted = useRef(false);
   const [viewTick, setViewTick] = useState(0);
   const [activeRail, setActiveRail] = useState<RailView>('room');
   const [filesOpen, setFilesOpen] = useState(false);
+  const [skillsOpen, setSkillsOpen] = useState(false);
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [sideFocus, setSideFocus] = useState<{ section: SidebarSection; tick: number } | null>(null);
   const focusSeq = useRef(0);
@@ -80,6 +92,50 @@ export default function App() {
     return window.confirm('Discard unsaved changes?');
   }, []);
 
+  /** Runs the background tool check and keeps any failure inside the dialog. */
+  const runPrereqCheck = useCallback(async (): Promise<PrerequisitesReport | null> => {
+    try {
+      return await checkPrerequisites();
+    } catch (err) {
+      setPrereqError(err instanceof Error ? err.message : 'Could not check local tools.');
+      return null;
+    }
+  }, []);
+
+  // First-run check: runs once, in the background, and never blocks the room.
+  useEffect(() => {
+    if (prereqCheckStarted.current) return;
+    prereqCheckStarted.current = true;
+    void runPrereqCheck().then((report) => {
+      if (!report) return;
+      setPrereqReport(report);
+      if (!report.acknowledged || !report.allRequiredInstalled) setPrereqOpen(true);
+    });
+  }, [runPrereqCheck]);
+
+  const openSystemCheck = useCallback(() => {
+    setPrereqOpen(true);
+    setPrereqError('');
+    void runPrereqCheck().then((report) => {
+      if (report) setPrereqReport(report);
+    });
+  }, [runPrereqCheck]);
+
+  const closeSystemCheck = useCallback(() => {
+    setPrereqOpen(false);
+    // Seeing the first-run checklist once is enough: X, Escape and backdrop
+    // count as acknowledged, so it only reappears if a required tool is missing.
+    if (!prereqReport || prereqReport.acknowledged) return;
+    void acknowledgePrerequisites()
+      .then((report) => setPrereqReport(report))
+      .catch(() => {});
+  }, [prereqReport]);
+
+  const handlePrereqReport = useCallback((report: PrerequisitesReport) => {
+    setPrereqReport(report);
+    setPrereqError('');
+  }, []);
+
   const onViewChange = useCallback(() => setViewTick((tick) => tick + 1), []);
 
   const scene = useMemo(
@@ -92,6 +148,31 @@ export default function App() {
     if (office?.status !== 'active' || !sceneSessionKey) return;
     void prefetchMessages(sceneSessionKey.split(','));
   }, [sceneSessionKey, office?.status, prefetchMessages]);
+
+  // Open the session behind a clicked native notification. The main process
+  // already focuses the window, so a missing sessionID needs no further action.
+  useEffect(() => {
+    const unsubscribe = onNotificationClick(({ workspace, sessionID }) => {
+      if (!sessionID) return;
+      void (async () => {
+        const state = useStore.getState();
+        const active =
+          state.activeWorkspace ||
+          state.office?.activeWorkspace ||
+          state.office?.workspace ||
+          '';
+        if (workspace && workspace !== active) {
+          await state.activateProject(workspace);
+        }
+        state.openSession(sessionID);
+      })().catch((err) => {
+        useStore
+          .getState()
+          .pushToast(err instanceof Error ? err.message : 'Could not open notification', 'err');
+      });
+    });
+    return unsubscribe;
+  }, []);
 
   const busyCount = useMemo(
     () =>
@@ -172,6 +253,14 @@ export default function App() {
     focusRoom();
   }, [confirmLeaveEditor, focusRoom]);
 
+  const closeSkills = useCallback(() => {
+    if (!confirmLeaveEditor()) return;
+    setSkillsOpen(false);
+    setEditingPath(null);
+    setActiveRail('room');
+    focusRoom();
+  }, [confirmLeaveEditor, focusRoom]);
+
   const handleRail = useCallback(
     (view: RailView) => {
       if (view === 'files') {
@@ -179,13 +268,28 @@ export default function App() {
           closeFiles();
         } else {
           setFilesOpen(true);
+          setSkillsOpen(false);
           setActiveRail('files');
+        }
+        return;
+      }
+
+      if (view === 'skills') {
+        if (skillsOpen) {
+          closeSkills();
+        } else {
+          if (!confirmLeaveEditor()) return;
+          setSkillsOpen(true);
+          setFilesOpen(false);
+          setEditingPath(null);
+          setActiveRail('skills');
         }
         return;
       }
 
       if (!confirmLeaveEditor()) return;
       setFilesOpen(false);
+      setSkillsOpen(false);
       setEditingPath(null);
       setActiveRail(view);
       if (view === 'room') {
@@ -199,12 +303,13 @@ export default function App() {
       }
       setConfigOpen(true);
     },
-    [closeFiles, confirmLeaveEditor, filesOpen, focusRoom],
+    [closeFiles, closeSkills, confirmLeaveEditor, filesOpen, focusRoom, skillsOpen],
   );
 
   const openConfig = useCallback(() => {
     if (!confirmLeaveEditor()) return;
     setFilesOpen(false);
+    setSkillsOpen(false);
     setEditingPath(null);
     setActiveRail('settings');
     setConfigOpen(true);
@@ -239,7 +344,7 @@ export default function App() {
   return (
     <div className="os-shell">
       <div className="os-drag-strip" aria-hidden="true" />
-      <TopBar onOpenConfig={openConfig} />
+      <TopBar onOpenConfig={openConfig} onOpenSystemCheck={openSystemCheck} />
 
       <div className="os-body">
         <IconRail active={activeRail} onSelect={handleRail} />
@@ -260,6 +365,8 @@ export default function App() {
             ) : (
               <FilesPanel onClose={closeFiles} onEditFile={setEditingPath} />
             )
+          ) : skillsOpen ? (
+            <SkillsPanel onClose={closeSkills} />
           ) : (
             <RoomPanel working={busyCount} sessionsLive={sessionsLive} agents={agentCount}>
             {hasBridge && <OfficeCanvas onViewChange={onViewChange} />}
@@ -331,7 +438,7 @@ export default function App() {
           {showDock && (
             <div className="os-dock">
               <SessionTabs />
-              <SessionTerminal isTop={!filesOpen && !configOpen && permissions.length === 0} />
+              <SessionTerminal isTop={!filesOpen && !skillsOpen && !configOpen && permissions.length === 0} />
             </div>
           )}
         </main>
@@ -341,6 +448,14 @@ export default function App() {
         <PermissionToasts />
       </div>
       {configOpen && <ConfigModal onClose={closeConfig} />}
+      {prereqOpen && (
+        <PrerequisitesDialog
+          report={prereqReport}
+          error={prereqError}
+          onReportChange={handlePrereqReport}
+          onClose={closeSystemCheck}
+        />
+      )}
 
       {toast && (
         <div className={`toast ${toast.tone}`} data-testid="toast" role="status" key={toast.id}>
