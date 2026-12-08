@@ -3698,6 +3698,30 @@ textarea {
   animation: os-menu-in 120ms ease-out both;
 }
 
+/* Placement is chosen at runtime from the available space (see SessionHistory). */
+.os-shell .session-history-panel[data-placement='up'] {
+  top: auto;
+  bottom: calc(100% + 12px);
+  animation: os-menu-in 120ms ease-out both;
+}
+
+.os-shell .session-history-panel[data-placement='down'] {
+  top: calc(100% + 12px);
+  bottom: auto;
+  animation: os-history-pop-down 120ms ease-out both;
+}
+
+@keyframes os-history-pop-down {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .os-shell .dropdown-group {
   padding: 7px 8px 3px;
   font-family: var(--os-sans);

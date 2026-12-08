@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SessionHistory } from '../../../src/ui/SessionHistory';
@@ -83,6 +83,44 @@ async function openPanel() {
   await screen.findByTestId('session-history-panel');
   return user;
 }
+
+function rect(top: number, height: number, left = 0, width = 200): DOMRect {
+  return {
+    x: left,
+    y: top,
+    top,
+    left,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+/**
+ * jsdom has no layout: mock the trigger + panel boxes and the viewport so the
+ * placement effect can measure. Keyed by data-testid so unrelated elements
+ * (inputs, rows) simply report an empty box.
+ */
+function mockHistoryGeometry(opts: {
+  viewport: number;
+  triggerTop: number;
+  triggerHeight: number;
+  panelHeight: number;
+}) {
+  vi.stubGlobal('innerHeight', opts.viewport);
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const id = this.getAttribute('data-testid');
+    if (id === 'session-history-button') return rect(opts.triggerTop, opts.triggerHeight);
+    if (id === 'session-history-panel') return rect(opts.triggerTop - opts.panelHeight, opts.panelHeight);
+    return rect(0, 0);
+  });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('SessionHistory', () => {
   it('groups current and past sessions and hides other workspaces', async () => {
@@ -216,5 +254,27 @@ describe('SessionHistory', () => {
     vi.mocked(office.listSessions).mockClear();
     await user.click(screen.getByTestId('session-history-refresh'));
     await waitFor(() => expect(office.listSessions).toHaveBeenCalled());
+  });
+
+  it('opens upward when there is room above the trigger', async () => {
+    mockHistoryGeometry({ viewport: 900, triggerTop: 700, triggerHeight: 28, panelHeight: 300 });
+
+    await openPanel();
+
+    const panel = screen.getByTestId('session-history-panel');
+    expect(panel).toHaveAttribute('data-placement', 'up');
+    // min(380, round(900 * 0.36)) = 324, and 680px is available above.
+    expect(panel.style.maxHeight).toBe('324px');
+  });
+
+  it('opens downward when the trigger is near the top of a short viewport', async () => {
+    mockHistoryGeometry({ viewport: 500, triggerTop: 60, triggerHeight: 28, panelHeight: 300 });
+
+    await openPanel();
+
+    const panel = screen.getByTestId('session-history-panel');
+    expect(panel).toHaveAttribute('data-placement', 'down');
+    // min(380, round(500 * 0.36)) = 180, capped to the space below (392px).
+    expect(panel.style.maxHeight).toBe('180px');
   });
 });

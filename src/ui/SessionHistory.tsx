@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../state/store';
 import { agentLabel, sessionInWorkspace } from '../lib/format';
 import type { OpencodeSession } from '../lib/office';
@@ -33,7 +33,11 @@ export function SessionHistory() {
 
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(-1);
+  const [placement, setPlacement] = useState<'up' | 'down'>('up');
+  const [panelMaxHeight, setPanelMaxHeight] = useState<number | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
@@ -90,6 +94,52 @@ export function SessionHistory() {
     const t = setTimeout(() => searchRef.current?.focus(), 30);
     return () => clearTimeout(t);
   }, [historyOpen, refreshSessions]);
+
+  // Choose the side with room: docked composer opens upward by default, but a
+  // maximized terminal can push the trigger near the top, so fall back downward
+  // (and cap the height) to keep the panel on screen. Measured before paint and
+  // re-measured on resize.
+  useLayoutEffect(() => {
+    if (!historyOpen) {
+      setPlacement('up');
+      setPanelMaxHeight(null);
+      return;
+    }
+
+    const measure = () => {
+      const button = buttonRef.current;
+      const panel = panelRef.current;
+      if (!button || !panel) return;
+
+      const trigger = button.getBoundingClientRect();
+      const panelRect = panel.getBoundingClientRect();
+      const viewportH = window.innerHeight || document.documentElement.clientHeight || 0;
+      const gap = 12; // distance between trigger and panel (matches CSS)
+      const margin = 8; // breathing room from the viewport edge
+
+      const spaceAbove = trigger.top - gap - margin;
+      const spaceBelow = viewportH - trigger.bottom - gap - margin;
+
+      // Preserve the existing proportions (<= 380px and <= 36% of the viewport)
+      // but measure the natural content height so a capped panel still re-measures.
+      const desiredMax = Math.min(380, Math.round(viewportH * 0.36));
+      const naturalHeight =
+        Math.max(panelRect.height, panel.scrollHeight || 0) || desiredMax;
+      const needed = Math.min(desiredMax, naturalHeight);
+
+      const fitsAbove = needed <= spaceAbove;
+      const placeDown = !fitsAbove && spaceBelow > spaceAbove;
+      const available = Math.max(0, placeDown ? spaceBelow : spaceAbove);
+
+      setPlacement(placeDown ? 'down' : 'up');
+      // Never let the panel extend past the viewport.
+      setPanelMaxHeight(Math.max(0, Math.min(desiredMax, available)));
+    };
+
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [historyOpen]);
 
   // Click outside closes. The composer's Sessions button owns this popover;
   // rail navigation no longer opens it.
@@ -175,6 +225,7 @@ export function SessionHistory() {
     <div className="session-history" ref={rootRef}>
       <button
         type="button"
+        ref={buttonRef}
         className="btn btn-ghost session-history-btn"
         data-testid="session-history-button"
         aria-haspopup="dialog"
@@ -188,8 +239,11 @@ export function SessionHistory() {
 
       {historyOpen && (
         <div
+          ref={panelRef}
           className="session-history-panel panel"
           data-testid="session-history-panel"
+          data-placement={placement}
+          style={panelMaxHeight != null ? { maxHeight: panelMaxHeight } : undefined}
           role="dialog"
           aria-label="Session history"
         >
