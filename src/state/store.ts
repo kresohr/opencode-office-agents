@@ -44,6 +44,12 @@ export interface Attachment {
   url: string;
 }
 
+/** Per-project composer draft, preserved when switching projects. */
+export interface ComposerDraft {
+  text: string;
+  attachments: Attachment[];
+}
+
 /** A permission request tagged with the project whose server emitted it. */
 export type PermissionEntry = PermissionRequest & { workspace?: string };
 /** A question request tagged with the project whose server emitted it. */
@@ -70,6 +76,10 @@ interface Store {
   office: OfficeState | null;
   activeWorkspace: string;
   projectViews: Record<string, ProjectView>;
+  /** Per-project composer drafts, keyed by workspace. */
+  composerDrafts: Record<string, ComposerDraft>;
+  /** Per-project "prompt is being sent" flag for the composer UI. */
+  sendingWorkspaces: Record<string, boolean>;
   agents: AgentInfo[];
   providers: ProvidersResponse | null;
   sessions: OpencodeSession[];
@@ -107,6 +117,7 @@ interface Store {
   answerQuestion: (id: string, answers: string[][]) => Promise<void>;
   rejectQuestion: (id: string) => Promise<void>;
   sendPrompt: (text: string, attachments?: Attachment[]) => Promise<void>;
+  updateComposerDraft: (patch: Partial<ComposerDraft>, ws?: string) => void;
   openSession: (id: string) => void;
   closeSession: () => void;
   closeTab: (id: string) => void;
@@ -406,6 +417,8 @@ export const useStore = create<Store>((set, get) => ({
   office: null,
   activeWorkspace: '',
   projectViews: {},
+  composerDrafts: {},
+  sendingWorkspaces: {},
   agents: [],
   providers: null,
   sessions: [],
@@ -727,6 +740,9 @@ export const useStore = create<Store>((set, get) => ({
     const ws = currentWorkspace(state);
     if (promptInFlight.has(ws)) return;
     promptInFlight.add(ws);
+    set({
+      sendingWorkspaces: { ...(get().sendingWorkspaces ?? {}), [ws]: true },
+    });
     const startEpoch = workspaceEpoch;
     let busyTargetId: string | null = null;
     try {
@@ -798,7 +814,18 @@ export const useStore = create<Store>((set, get) => ({
       get().pushToast(err instanceof Error ? err.message : 'Prompt failed', 'err');
     } finally {
       promptInFlight.delete(ws);
+      set({
+        sendingWorkspaces: { ...(get().sendingWorkspaces ?? {}), [ws]: false },
+      });
     }
+  },
+
+  updateComposerDraft: (patch, ws) => {
+    const target = ws ?? currentWorkspace(get());
+    if (!target) return;
+    const drafts = get().composerDrafts ?? {};
+    const current = drafts[target] ?? { text: '', attachments: [] };
+    set({ composerDrafts: { ...drafts, [target]: { ...current, ...patch } } });
   },
 
   openSession: (id) => {

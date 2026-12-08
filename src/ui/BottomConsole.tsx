@@ -20,6 +20,11 @@ interface FileHit {
   path: string;
   name?: string;
 }
+
+const EMPTY_COMPOSER_DRAFT: { text: string; attachments: Attachment[] } = {
+  text: '',
+  attachments: [],
+};
 function agentInitials(value: string): string {
   const parts = value.replace(/[-_]+/g, ' ').trim().split(/\s+/).filter(Boolean);
   const initials = `${parts[0]?.[0] ?? ''}${parts[1]?.[0] ?? ''}`.toUpperCase();
@@ -44,6 +49,10 @@ export function BottomConsole() {
   const variant = useStore((s) => s.variant);
   const autoApprove = useStore((s) => s.autoApprove);
   const office = useStore((s) => s.office);
+  const activeWorkspace = useStore((s) => s.activeWorkspace || s.office?.workspace || '');
+  const composerDrafts = useStore((s) => s.composerDrafts);
+  const sending = useStore((s) => Boolean(s.sendingWorkspaces?.[activeWorkspace]));
+  const updateComposerDraft = useStore((s) => s.updateComposerDraft);
   const selectedSession = useStore((s) => s.selectedSession);
   const sessions = useStore((s) => s.sessions);
   const logsOpen = useStore((s) => s.logsOpen);
@@ -57,13 +66,12 @@ export function BottomConsole() {
   const pushToast = useStore((s) => s.pushToast);
 
   const serverActive = office?.status === 'active';
+  const draft = composerDrafts?.[activeWorkspace] ?? EMPTY_COMPOSER_DRAFT;
+  const text = draft.text;
+  const attachments = draft.attachments;
 
-  const [text, setText] = useState('');
   const [insertTick, setInsertTick] = useState(0);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const sendingRef = useRef(false);
 
   const [atOpen, setAtOpen] = useState(false);
   const [atQuery, setAtQuery] = useState('');
@@ -78,14 +86,22 @@ export function BottomConsole() {
       onComposerInsert((value) => {
         const addition = value.trim();
         if (!addition) return;
-        setText((previous) => {
-          const base = previous.replace(/\s+$/, '');
-          return base ? `${base} ${addition}` : addition;
-        });
+        const state = useStore.getState();
+        const ws = state.activeWorkspace || state.office?.workspace || '';
+        if (!ws) return;
+        const previous = state.composerDrafts?.[ws]?.text ?? '';
+        const base = previous.replace(/\s+$/, '');
+        state.updateComposerDraft({ text: base ? `${base} ${addition}` : addition }, ws);
         setInsertTick((tick) => tick + 1);
       }),
     [],
   );
+
+  // Autocomplete is transient UI state; do not carry it across projects.
+  useEffect(() => {
+    setAtOpen(false);
+    setHits([]);
+  }, [activeWorkspace]);
 
   useEffect(() => {
     if (!insertTick) return;
@@ -194,7 +210,7 @@ export function BottomConsole() {
   };
 
   const onChange = (value: string) => {
-    setText(value);
+    updateComposerDraft({ text: value });
     const caret = textareaRef.current?.selectionStart ?? value.length;
     detectAt(value, caret);
   };
@@ -205,7 +221,7 @@ export function BottomConsole() {
     const after = text.slice(caret);
     const inserted = `@${hit.path} `;
     const next = before + inserted + after;
-    setText(next);
+    updateComposerDraft({ text: next });
     setAtOpen(false);
     requestAnimationFrame(() => {
       const el = textareaRef.current;
@@ -256,6 +272,7 @@ export function BottomConsole() {
   };
 
   const addFiles = async (files: FileList | File[]) => {
+    const targetWs = activeWorkspace;
     const accepted: Attachment[] = [];
     let totalChars = attachments.reduce((sum, attachment) => sum + attachment.url.length, 0);
     for (const file of Array.from(files)) {
@@ -280,28 +297,26 @@ export function BottomConsole() {
         pushToast(`Could not read ${file.name}`, 'err');
       }
     }
-    if (accepted.length) setAttachments((prev) => [...prev, ...accepted]);
+    if (accepted.length) {
+      // Read the latest draft at completion so concurrent reads do not clobber
+      // each other, and keep the files with the project that accepted them.
+      const state = useStore.getState();
+      const latest = state.composerDrafts?.[targetWs]?.attachments ?? [];
+      state.updateComposerDraft({ attachments: [...latest, ...accepted] }, targetWs);
+    }
   };
 
   const submit = async () => {
     const value = text.trim();
-    if ((!value && attachments.length === 0) || sendingRef.current) return;
+    if ((!value && attachments.length === 0) || sending) return;
     if (!serverActive) {
       pushToast('Server is switching — try again', 'err');
       return;
     }
-    sendingRef.current = true;
-    setSending(true);
     const outgoing = attachments;
-    setText('');
-    setAttachments([]);
+    updateComposerDraft({ text: '', attachments: [] });
     setAtOpen(false);
-    try {
-      await sendPrompt(value, outgoing);
-    } finally {
-      sendingRef.current = false;
-      setSending(false);
-    }
+    await sendPrompt(value, outgoing);
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -564,7 +579,7 @@ export function BottomConsole() {
                 type="button"
                 className="os-attachment-remove"
                 aria-label={`Remove ${a.filename}`}
-                onClick={() => setAttachments((prev) => prev.filter((_, idx) => idx !== i))}
+                onClick={() => updateComposerDraft({ attachments: attachments.filter((_, idx) => idx !== i) })}
               >
                 <Icon name="x" size={11} />
               </button>

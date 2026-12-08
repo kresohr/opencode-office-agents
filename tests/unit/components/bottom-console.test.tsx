@@ -67,6 +67,8 @@ beforeEach(() => {
     variant: 'high',
     logsOpen: false,
     toast: null,
+    composerDrafts: {},
+    sendingWorkspaces: {},
   });
 });
 
@@ -148,6 +150,32 @@ describe('BottomConsole', () => {
 
     await waitFor(() => expect(sendPrompt).toHaveBeenCalledWith('hello agents', []));
     expect(screen.getByTestId('console-input')).toHaveValue('');
+  });
+
+  it('keeps composer drafts per project', async () => {
+    const user = userEvent.setup();
+    render(<BottomConsole />);
+    const input = () => screen.getByTestId('console-input');
+
+    await user.type(input(), 'alpha draft');
+    expect(input()).toHaveValue('alpha draft');
+
+    act(() => {
+      useStore.setState({
+        office: { status: 'active', serverUrl: 'http://y', workspace: '/ws-b', port: 2 },
+        activeWorkspace: '/ws-b',
+      });
+    });
+    expect(input()).toHaveValue('');
+
+    await user.type(input(), 'beta draft');
+    act(() => {
+      useStore.setState({
+        office: { status: 'active', serverUrl: 'http://x', workspace: '/ws', port: 1 },
+        activeWorkspace: '/ws',
+      });
+    });
+    await waitFor(() => expect(input()).toHaveValue('alpha draft'));
   });
 
   it('appends text inserted from the files panel and focuses the composer', async () => {
