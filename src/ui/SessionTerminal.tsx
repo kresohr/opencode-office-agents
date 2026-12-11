@@ -124,8 +124,11 @@ function PartView({ part, role }: { part: MessagePart; role: ChatMessage['role']
     case 'text': {
       const text = part.text ?? '';
       if (!text.trim()) return null;
-      // User input stays literal; assistant answers get read-only Markdown.
-      if (role === 'user') {
+      // Typed user input stays literal, but synthetic text parts are agent
+      // output injected as a user message (e.g. background subagent reports),
+      // so they get the same read-only Markdown treatment as answers.
+      const synthetic = (part as { synthetic?: boolean }).synthetic === true;
+      if (role === 'user' && !synthetic) {
         return <div className="os-message-text is-user">{text}</div>;
       }
       return <Markdown text={text} className="os-message-text os-markdown" />;

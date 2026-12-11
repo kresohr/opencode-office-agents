@@ -89,6 +89,60 @@ describe('SessionTerminal', () => {
     expect(screen.getByText('ok')).toBeInTheDocument();
   });
 
+  it('renders injected synthetic agent reports as Markdown', () => {
+    useStore.setState({
+      messages: {
+        ses_1: [
+          {
+            id: 'msg_report',
+            sessionID: 'ses_1',
+            role: 'user',
+            parts: [
+              {
+                id: 'p_report',
+                messageID: 'msg_report',
+                sessionID: 'ses_1',
+                type: 'text',
+                synthetic: true,
+                text: '<task_result>\n\n## Report\n\n**Done** — touched `src/a.ts`\n</task_result>',
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const { container } = render(<SessionTerminal />);
+    expect(screen.getByRole('heading', { name: 'Report' })).toBeInTheDocument();
+    expect(container.querySelector('strong')?.textContent).toBe('Done');
+    expect(screen.getByText('src/a.ts').tagName).toBe('CODE');
+  });
+
+  it('keeps typed user text literal', () => {
+    useStore.setState({
+      messages: {
+        ses_1: [
+          {
+            id: 'msg_user',
+            sessionID: 'ses_1',
+            role: 'user',
+            parts: [
+              {
+                id: 'p_user',
+                messageID: 'msg_user',
+                sessionID: 'ses_1',
+                type: 'text',
+                text: '## not a heading and **not bold**',
+              },
+            ],
+          },
+        ],
+      },
+    });
+    render(<SessionTerminal />);
+    expect(screen.queryByRole('heading')).toBeNull();
+    expect(screen.getByText('## not a heading and **not bold**')).toBeInTheDocument();
+  });
+
   it('uses a 16px default transcript font size', () => {
     render(<SessionTerminal />);
     expect(screen.getByRole('log')).toHaveStyle({ fontSize: '16px' });
