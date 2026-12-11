@@ -98,7 +98,7 @@ npm i -g @opencode/cli@latest          # OpenCode 2.x
 | Office OS | OpenCode CLI |
 | --- | --- |
 | 1.0.1 | 1.x |
-| 1.0.2 | 1.x and 2.4.6+ (auto-detected) |
+| 1.0.2+ | 1.x and 2.4.6+ (auto-detected) |
 
 Verify the CLI the app will use:
 
@@ -107,6 +107,11 @@ opencode --version
 ```
 
 If `opencode` is not on `PATH` (common on Windows), set `OFFICE_OPENCODE_BIN` to the full executable path.
+
+On macOS, apps launched from Finder/Dock historically could not see tools
+installed through Homebrew or nvm because they inherit launchd's minimal `PATH`.
+Starting with 1.0.4, Office OS adopts your login-shell `PATH` at startup, so
+`npm` and `opencode` resolve the same way they do in a terminal.
 
 ### 2. Authenticate a provider
 

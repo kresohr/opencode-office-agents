@@ -32,6 +32,7 @@ import { extractSseFrames, parseSseFrame } from './lib/sse';
 import { configPath as resolveConfigPath, readConfigFile, writeConfigFile } from './lib/config';
 import { checkoutGitBranch, createGitBranch, listGitBranches, readGitBranch } from './lib/git';
 import { detectOrchestrationStatus, detectPrerequisites } from './lib/prerequisites';
+import { applyShellPath } from './lib/shell-path';
 import { readWorkspaceFile, writeWorkspaceFile } from './lib/workspace-file';
 import { findFreePort, sleep } from './lib/port';
 import {
@@ -98,6 +99,13 @@ const MAX_OPEN_PROJECTS = 5;
 const MAX_REQUEST_BODY_CHARS = 12_000_000;
 
 const ALLOWED_METHODS: readonly HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
+/* ----------------------------- shell PATH ------------------------------ */
+
+// Finder/Dock launches inherit launchd's minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin),
+// so npm/opencode installed via Homebrew, nvm or ~/.opencode/bin look missing.
+// Adopt the user's login-shell PATH once so probes, git and spawns see it too.
+applyShellPath();
 
 /* -------------------------------- auth --------------------------------- */
 
